@@ -28,7 +28,7 @@ type agentOptions struct {
 
 func isVoiceCommand(cmd string) bool {
 	switch cmd {
-	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test":
+	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test", "join", "mic mute", "mic unmute":
 		return true
 	}
 	return false
@@ -45,10 +45,11 @@ func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 		fs.StringVar(&o.style, "style", "", "")
 	case "listen":
 		fs.DurationVar(&o.listenTimeout, "timeout", 15*time.Second, "")
-	case "interrupt", "audio status", "audio test":
+	case "interrupt", "audio status", "audio test", "meeting status", "mic mute", "mic unmute":
 	case "transcribe":
 		fs.StringVar(&o.input, "input", "", "")
-	case "task submit", "task check":
+	case "task submit", "task check", "join":
+		o.positional = o.command == "join"
 		fs.StringVar(&o.requestID, "request-id", "", "")
 		fs.StringVar(&o.at, "at", "", "")
 		fs.DurationVar(&o.delay, "after", 0, "")
@@ -74,7 +75,18 @@ func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 	return true
 }
 
+var meetingCode = regexp.MustCompile(`^[0-9]{9,11}$`)
+var groupedCode = regexp.MustCompile(`^[0-9]{3}([- ][0-9]{3}){2}$`)
+
 func (o *options) validateAgentFlags() error {
+	if o.command == "join" {
+		if groupedCode.MatchString(o.value) {
+			o.value = strings.NewReplacer("-", "", " ", "").Replace(o.value)
+		}
+		if !meetingCode.MatchString(o.value) {
+			return errors.New("invalid_meeting_code")
+		}
+	}
 	if o.command == "listen" && (o.listenTimeout < time.Second || o.listenTimeout > 60*time.Second || o.listenTimeout%time.Second != 0) {
 		return errors.New("invalid_timeout")
 	}
@@ -211,6 +223,8 @@ func (n node) agentCommand(o options, id string) (json.RawMessage, error) {
 			}
 			req["api_key"] = secret
 		}
+	case "join":
+		req["code"], req["after"], req["at"], req["request_id"] = o.value, int64(o.delay/time.Second), o.at, o.requestID
 	case "task submit", "task check", "ask":
 		req["text"], req["after"], req["at"], req["request_id"] = o.value, int64(o.delay/time.Second), o.at, o.requestID
 		if o.required != "" {

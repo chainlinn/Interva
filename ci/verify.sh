@@ -41,11 +41,13 @@ print("Virtual screen OK (1280x800)")'
 # Only synthetic fixtures and distribution packages. The vendor recipe never runs in CI.
 docker run --rm --user 0 --entrypoint /bin/sh \
     --mount "type=bind,src=$PWD/runtime/meeting,dst=/tests,readonly" \
+    --mount "type=bind,src=$PWD/runtime/agent,dst=/agent-tests,readonly" \
     --mount "type=bind,src=$PWD/runtime/voice,dst=/voice,readonly" "$image" -ec '
     export DEBIAN_FRONTEND=noninteractive OMP_THREAD_LIMIT=1
     apt-get update -qq
     apt-get install -qq --no-install-recommends python3-pil python3-zxing-cpp tesseract-ocr tesseract-ocr-chi-sim
     python3 -B /tests/test_observe.py
+    python3 -B /agent-tests/test_meeting.py
     apt-get install -qq --no-install-recommends python3-numpy
     python3 -B /voice/test_audio.py
     sh -n /voice/models.sh

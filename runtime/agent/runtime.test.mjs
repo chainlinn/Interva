@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Runtime } from './server.mjs';
 import { taskFiles } from './tools.mjs';
+import { runJoin } from './join.mjs';
+import { Waiting } from './queue.mjs';
 
 function fixture(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'interva-')));
@@ -69,6 +71,56 @@ test('voice is opt-in, persisted and part of the idempotency key', async (t) => 
   assert.equal(queue.get(task_id).audio, true);
   assert.throws(() => queue.submit(spec), /request_id_conflict/);
   assert.doesNotMatch(JSON.stringify(queue.list()), /audio-test|speak/);
+});
+
+test('join requires explicit CLI authorization and does not leak meeting codes', async (t) => {
+  const { runtime } = fixture(t);
+  const req = { op: 'join', code: '123456789', request_id: 'case1' };
+  await assert.rejects(runtime.dispatch(req), /voice_not_enabled/);
+  const spec = { kind: 'join', text: req.code, request_id: req.request_id, after: 30 };
+  const first = runtime.queue.submit(spec);
+  assert.equal(runtime.queue.submit(spec).task_id, first.task_id);
+  assert.throws(() => runtime.queue.submit({ ...spec, text: '999999999' }), /request_id_conflict/);
+  assert.throws(() => runtime.queue.submit({ ...spec, text: '123&url=x' }), /invalid_task/);
+  assert.equal(runtime.queue.claim(), null);
+  const view = await runtime.dispatch({ op: 'task get', id: first.task_id });
+  assert.equal(view.kind, 'join');
+  assert.doesNotMatch(JSON.stringify([view, runtime.queue.list(), runtime.queue.logs()]), /123456789/);
+  await runtime.dispatch({ op: 'task cancel', id: first.task_id });
+  assert.equal(runtime.queue.get(first.task_id).state, 'cancelled');
+});
+
+test('join only succeeds after two matching observations, never on launcher exit', async () => {
+  const events = [];
+  const drive = (views, sent = false) =>
+    runJoin({
+      code: '123456789',
+      sent,
+      event: (e) => events.push(e),
+      wait: async () => {},
+      driver: async (action) => {
+        assert.equal(action, sent ? 'status' : 'join');
+        sent = true;
+        const next = views.shift();
+        return typeof next === 'string' ? { state: next, mic_muted: true } : next;
+      },
+    });
+  await assert.rejects(
+    drive(['login_required']),
+    (e) => e instanceof Waiting && e.message === 'meeting_login_required',
+  );
+  assert.deepEqual(events, []);
+  const hit = { state: 'in_meeting', mic_muted: true, target_verified: true };
+  const result = await drive(['submitted', 'connecting', 'waiting_room', hit, hit]);
+  assert.deepEqual(JSON.parse(result), hit);
+  assert.deepEqual(events, ['join_sent', 'join_connecting', 'join_waiting_room', 'join_in_meeting']);
+  await assert.rejects(drive(['submitted', 'password_required']), /meeting_password_required/);
+  await assert.rejects(drive(['submitted', { ...hit, target_verified: false }]), /meeting_code_mismatch/);
+  await assert.rejects(drive(['submitted', { ...hit, mic_muted: false }]), /meeting_mute_unverified/);
+  await assert.rejects(drive(['submitted', ...Array(8).fill('home')]), /meeting_join_unconfirmed/);
+  await assert.rejects(drive(['in_meeting']), /already_in_meeting/);
+  await assert.rejects(drive(['in_meeting', 'in_meeting'], true), /meeting_target_unverified/);
+  assert.deepEqual(JSON.parse(await drive([hit, hit], true)), hit);
 });
 
 test('workspace and gateway isolation', async (t) => {

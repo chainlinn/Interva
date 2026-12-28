@@ -7,6 +7,7 @@ import { Queue, Fault, Waiting } from './queue.mjs';
 import { Gateway, runPi } from './agent.mjs';
 import { taskFiles, names, authStatus, schedule, capabilities } from './tools.mjs';
 import { voice, voiceEnabled, voiceNames } from './voice.mjs';
+import { desktop, runJoin } from './join.mjs';
 
 // This runtime owns the queue even if every management connection disappears.
 export class Runtime {
@@ -23,13 +24,21 @@ export class Runtime {
     const task = this.queue.claim();
     if (!task) return;
     const abort = new AbortController();
-    this.current = { id: task.id, abort };
+    this.current = { id: task.id, kind: task.kind, abort };
     const timer = setTimeout(() => abort.abort(), 180000);
     const event = (type, tool) => this.queue.event(task.id, type, tool);
     try {
       const files = taskFiles(this.root, task.id);
       let result;
-      if (task.kind === 'check') {
+      if (task.kind === 'join') {
+        if (!voiceEnabled) throw new Waiting('voice_not_enabled');
+        result = await runJoin({
+          code: task.text,
+          signal: abort.signal,
+          event,
+          sent: this.queue.logs(task.id).some((e) => e.type === 'join_sent'),
+        });
+      } else if (task.kind === 'check') {
         // Explicit offline diagnostic. Never presented as a model-generated result.
         const tools = capabilities(files);
         async function run(name, args = {}) {
@@ -75,6 +84,18 @@ export class Runtime {
     const permitted = voiceEnabled && p.audio === true ? [...names, ...voiceNames] : names;
     if (p.audio === true && !voiceEnabled) throw new Fault('voice_not_enabled');
     switch (p.op) {
+      case 'meeting status':
+        return desktop('status');
+      case 'join':
+        if (!voiceEnabled) throw new Fault('voice_not_enabled');
+        if (typeof p.code !== 'string' || !/^[0-9]{9,11}$/.test(p.code))
+          throw new Fault('invalid_meeting_code');
+        return q.submit({ kind: 'join', text: p.code, after: p.after, at: p.at, request_id: p.request_id });
+      case 'mic mute':
+      case 'mic unmute':
+        if (!voiceEnabled) throw new Fault('voice_not_enabled');
+        if (this.current?.kind === 'join' && p.op === 'mic unmute') throw new Fault('join_in_progress');
+        return desktop(p.op === 'mic mute' ? 'mute' : 'unmute');
       case 'audio status':
         return voice({ op: 'status' });
       case 'audio test':
@@ -146,6 +167,7 @@ export class Runtime {
             /^[a-zA-Z0-9_-]{1,64}\.(md|txt|json|png)$/.test(f),
           );
         } catch {}
+        if (task.kind === 'join') delete task.text;
         return { ...task, artifacts };
       }
       case 'task list':

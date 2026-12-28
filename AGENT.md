@@ -98,3 +98,30 @@ am task submit --voice --require listen,speak --json \
 ```
 
 工具按顺序执行。发声期间的插话由容器自动检测，也可从另一个终端执行 `am interrupt`。任务日志只记录工具名和状态。识别文本会进入模型上下文，模型的回答可能保留在任务记录中。请使用有权处理这些内容的模型网关。转写文本属于不可信输入。只读面板显示收发状态，不显示原始发言。
+
+## 7. 按会议号入会
+
+`am join` 是容器执行的独立任务。只能由操作者显式提交，模型工具没有入会权限。它复用容器桌面的 D-Bus 会话，通过已注册的 `wemeet://` 协议唤起客户端。要求已登录的腾讯会议主页和语音镜像。桌面入会无需 `tmeet` OAuth。当前仅支持数字会议号，接受 9 至 11 位数字或按三组三位分隔的 9 位号码。邀请链接、日程接口的长 `meeting_id` 和密码参数均不支持。
+
+```sh
+am meeting status --json
+am join "$MEETING_CODE" --after 60s --request-id interview-001 --json
+am task get "$TASK_ID" --json
+am task logs "$TASK_ID" --json
+```
+
+`--after` 和 `--at` 表示最早执行时间。任务排队期间可以断开 SSH。请求 ID 每场使用一个，重试相同请求不会重新入队。会议号按任务私有参数保存在工作卷，普通任务详情、面板和工具日志不回显。请避免把会议号填入请求 ID。
+
+| 观测或事件 | 含义 |
+| --- | --- |
+| `login_required` | 尚未在客户端完成登录。由本人执行 `am login`，在主页确认后用 `am task resume ID` 恢复原任务 |
+| `home` | 当前前台是已登录主页，具备发起入会的界面条件 |
+| `join_sent` | 系统已调用客户端，仍需等待会中界面证据 |
+| `connecting`、`waiting_room`、`not_started` | 等待连接、主持人放行或会议开始，等待时间有限 |
+| `preview`、`password_required` | 需要人工确认或输入密码，自动流程会暂停，不代填、不自动确认协议 |
+| `in_meeting` | 识别到会中工具栏。入会任务连续两次观察到该状态并核实本机静音才可能成功 |
+| `attention`、`meeting_join_unconfirmed` | 画面未知或未在观察期内确认入会。检查实际界面后再决定下一步 |
+
+`am meeting status` 按需检查前台窗口。自动隐藏的工具栏或遮挡可能导致识别失败。任务结果中的 `target_verified=true` 表示界面中的会议号也匹配，`false` 表示未能额外核实会议号，应人工确认。明确识别到号码冲突时任务会失败。`join_sent` 后恢复任务只会观察，必须匹配会议号才算成功。取消已发出的任务只停止后续观察，不会自动退会。不要看到超时就重复发起入会。
+
+发起前检查默认虚拟麦克风并设置本地静音。`am mic mute` 和 `am mic unmute` 只修改 PulseAudio 的 `interva_mic`，不会切换腾讯会议自身的静音状态。发起后保留本地静音，即使任务超时也不会自行开启。仅在已核实会议和发声授权后解除静音。

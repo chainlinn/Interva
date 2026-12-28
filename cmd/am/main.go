@@ -22,6 +22,9 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   doctor                  Check host, disk, shared memory, registry and Docker
   host init               Install/start Docker on Debian (root only)
   up [--image REF | --meeting | --agent | --voice]  Start or reuse a runtime
+  join CODE [--after 60s | --at RFC3339] [--request-id ID]  Queue a muted client join
+  meeting status           Inspect the live meeting window and virtual microphone
+  mic mute | unmute        Control only the container's virtual microphone
   audio status | test       Inspect voice or test TTS and STT without playback
   audio relay               Serve the host-only HC bridge to omni
   speak TEXT [--style STYLE] Send speech to the virtual microphone
@@ -61,7 +64,7 @@ func parse(args []string) (options, error) {
 	o := options{command: args[0]}
 	args = args[1:]
 	switch o.command {
-	case "host", "model", "task", "tmeet", "audio":
+	case "host", "model", "task", "tmeet", "audio", "meeting", "mic":
 		if len(args) == 0 {
 			return o, fmt.Errorf("missing_subcommand")
 		}

@@ -52,7 +52,8 @@ export class Queue {
 
   submit({ text, after = 0, at = '', request_id = '', kind = 'agent', require_tools = [], audio = false }) {
     if (
-      !['agent', 'check', 'ask'].includes(kind) ||
+      !['agent', 'check', 'ask', 'join'].includes(kind) ||
+      (kind === 'join' && !/^[0-9]{9,11}$/.test(text)) ||
       typeof text !== 'string' ||
       !text.trim() ||
       text.length > 8192

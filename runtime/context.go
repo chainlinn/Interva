@@ -8,7 +8,7 @@ import (
 )
 
 //go:embed Dockerfile entrypoint.sh meeting/Dockerfile meeting/start.sh meeting/observe.py
-//go:embed agent/Dockerfile agent/package.json agent/package-lock.json agent/AGENTS.md agent/ctl.sh agent/capture.py agent/agent.mjs agent/ctl.mjs agent/server.mjs agent/queue.mjs agent/tools.mjs agent/voice.mjs
+//go:embed agent/Dockerfile agent/package.json agent/package-lock.json agent/AGENTS.md agent/ctl.sh agent/capture.py agent/agent.mjs agent/ctl.mjs agent/server.mjs agent/queue.mjs agent/tools.mjs agent/voice.mjs agent/join.mjs agent/meeting.py
 //go:embed voice/Dockerfile voice/requirements.txt voice/models.sh voice/pulse.pa voice/audio.py voice/start.sh
 var files embed.FS
 
@@ -21,7 +21,7 @@ func MeetingContext() ([]byte, error) {
 }
 
 func AgentContext() ([]byte, error) {
-	return archive("agent/", "Dockerfile", "package.json", "package-lock.json", "AGENTS.md", "server.mjs", "ctl.mjs", "ctl.sh", "agent.mjs", "tools.mjs", "queue.mjs", "voice.mjs", "capture.py")
+	return archive("agent/", "Dockerfile", "package.json", "package-lock.json", "AGENTS.md", "server.mjs", "ctl.mjs", "ctl.sh", "agent.mjs", "tools.mjs", "queue.mjs", "voice.mjs", "capture.py", "join.mjs", "meeting.py")
 }
 
 func VoiceContext() ([]byte, error) {

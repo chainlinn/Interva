@@ -10,4 +10,6 @@
 !ctl.mjs
 !ctl.sh
 !capture.py
+!join.mjs
+!meeting.py
 !server.mjs

@@ -2,7 +2,7 @@
 
 [![Linux amd64 CI](https://github.com/chainlinn/Interva/actions/workflows/build.yml/badge.svg)](https://github.com/chainlinn/Interva/actions/workflows/build.yml)
 
-Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。已验证单轮语音追问，真实会议的入会与通话仍待验收。
+Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。支持按会议号提交入会任务，已验证隔离环境中的单轮语音追问。真实会议的入会与通话仍待验收。
 
 [Agent 使用指南](AGENT.md) · [发布与实施计划](PLAN.md)
 
@@ -71,6 +71,19 @@ ssh -t -L 127.0.0.1:8814:127.0.0.1:8814 interview-host am login --view
 | `am screenshot --output current.png` | 显式将画面保存到运行 am 的计算机，文件权限 0600，拒绝覆盖已有文件。可能包含个人信息或登录二维码 |
 
 容器内通过窗口进程、几何尺寸、中文 OCR 和二维码位置识别状态，普通查询只返回枚举。遇到未知窗口时不会猜测点击位置。识别规则针对固定版本和 1280 × 800 虚拟屏幕，换版本应重新验证。账号目录保留不等于免登录。实际重建测试中曾再次要求授权，重建后请先检查状态再决定是否需要扫码。
+
+## 按会议号入会
+
+在 `am up --voice` 创建的实例里先完成企业微信桌面登录。`am meeting status` 返回 `home` 后，提交你有权参加的测试会议号。此操作无需 `tmeet` 或大模型授权。
+
+```sh
+am meeting status --json
+am join "$MEETING_CODE" --json
+am task get "$TASK_ID" --json
+am task logs "$TASK_ID" --json
+```
+
+提交成功只表示任务已入队。用返回的 `data.task_id` 查询结果。计划入会可加 `--after 60s` 或 `--at` 和带时区的 RFC3339 时间。任务会先静音虚拟麦克风，再调用客户端。详见 [入会状态与权限](AGENT.md#7-按会议号入会)。
 
 ## 通过 SSH 管理
 
