@@ -123,6 +123,25 @@ test('join only succeeds after two matching observations, never on launcher exit
   assert.deepEqual(JSON.parse(await drive([hit, hit], true)), hit);
 });
 
+test('computer audio requires a fresh join, only connects once', async () => {
+  const actions = [];
+  const states = ['submitted', 'audio_choice', 'connecting', 'audio_choice'];
+  await assert.rejects(
+    runJoin({
+      code: '123456789',
+      sent: false,
+      event() {},
+      wait: async () => {},
+      driver: async (action) => {
+        actions.push(action);
+        return { state: states.shift() };
+      },
+    }),
+    /meeting_audio_choice/,
+  );
+  assert.deepEqual(actions, ['join', 'status', 'connect', 'status']);
+});
+
 test('workspace and gateway isolation', async (t) => {
   const { dir, runtime } = fixture(t);
   const { task_id: id } = runtime.queue.submit({ text: 'private prompt' });

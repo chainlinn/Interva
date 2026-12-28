@@ -92,6 +92,14 @@ def target_match(text, code):
     return ids == {code} if ids else None
 
 
+def audio_choice(obs, image):
+    if image.size != (502, 324):
+        return False
+    title = obs["ocr"](image, (64, 1, 438, 32), 7)
+    button = obs["ocr"](image, (183, 181, 320, 213), 7)
+    return "会议音频" in title and "接入方式" in title and button == "使用电脑音频"
+
+
 def inspect(obs, code):
     account, window, _, _ = obs["observe"]()
     if account == "stopped":
@@ -109,10 +117,18 @@ def inspect(obs, code):
     image = frame.crop((x, y, x + w, y + h))
     if obs["codes"](image):
         return "attention", None, None
+    if audio_choice(obs, image):
+        return "audio_choice", window, None
     # Do not search shared content for toolbar actions or a target ID.
     large = w >= 640 and h >= 360
     title = obs["ocr"](image, (0, 0, w, min(h, 100) if large else h), 6)
-    toolbar = obs["ocr"](image, (0, h - 96, w, h), 6) if large else ""
+    toolbar = ""
+    if large:
+        # The red exit button is vertically offset from the row of black labels.
+        controls = obs["ocr"](image, (0, h - 29, w - 120, h - 4), 7)
+        exit_button = obs["ocr"](image, (w - 96, h - 47, w - 18, h - 17), 7)
+        if "结束会议" in exit_button or "离开会议" in exit_button:
+            toolbar = controls + exit_button
     if obs["active_window"]() != window:
         return "attention", None, None
     return classify(title, toolbar), window, target_match(title, code)
@@ -124,12 +140,22 @@ def dispatch(obs, action, code):
             return {"state": "audio_unavailable"}
         return {"state": "updated", "mic_muted": action == "mute"}
     if (
-        action not in ("status", "join")
+        action not in ("status", "join", "connect")
         or not isinstance(code, str)
-        or ((action == "join" or code) and not CODE.fullmatch(code))
+        or ((action in ("join", "connect") or code) and not CODE.fullmatch(code))
     ):
         return {"state": "invalid_request"}
     state, window, match = inspect(obs, code)
+    if action == "connect" and state == "audio_choice":
+        if not set_mute(True) or pulse("get-default-sink") != "interva_speaker":
+            return {"state": "audio_unavailable"}
+        if obs["active_window"]() != window:
+            return {"state": "attention"}
+        _, x, y, _, _ = window
+        obs["command"](
+            "xdotool", "mousemove", str(x + 250), str(y + 197), "click", "1", "mousemove", "430", "680"
+        )
+        return {"state": "connecting"}
     if action != "join" or state != "home":
         return {"state": state, "mic_muted": microphone(), "target_verified": match}
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").startswith("unix:"):

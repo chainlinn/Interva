@@ -4,6 +4,7 @@ import { Fault, Waiting } from './queue.mjs';
 
 const states = new Set([
   'submitted',
+  'audio_choice',
   'updated',
   'home',
   'attention',
@@ -70,6 +71,7 @@ export async function runJoin({ code, signal, event, sent, driver = desktop, wai
   // A resumed request that reached the desktop can only observe, never dispatch twice.
   const deadline = Date.now() + 135000;
   let last,
+    connected = false,
     stable = 0;
   for (let attempt = 0; attempt < 65 && Date.now() < deadline; attempt++) {
     await wait(attempt === 0 ? 500 : 1500, undefined, { signal });
@@ -79,6 +81,14 @@ export async function runJoin({ code, signal, event, sent, driver = desktop, wai
     stable = state === last ? stable + 1 : 1;
     last = state;
     if (view.target_verified === false) throw new Fault('meeting_code_mismatch');
+    if (state === 'audio_choice') {
+      if (sent || connected) throw new Waiting('meeting_audio_choice');
+      const audio = await driver('connect', code, signal);
+      if (audio.state !== 'connecting') blocked(audio.state);
+      connected = true;
+      event('join_computer_audio');
+      continue;
+    }
     if (state === 'in_meeting') {
       if (view.mic_muted !== true) throw new Fault('meeting_mute_unverified');
       if (stable >= 2) {

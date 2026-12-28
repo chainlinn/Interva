@@ -30,6 +30,25 @@ class MeetingTest(unittest.TestCase):
         self.assertTrue(meeting.target_match("会议号：123-456-789", "123456789"))
         self.assertFalse(meeting.target_match("会议号：999-456-789", "123456789"))
 
+    @patch.object(meeting, "pulse", return_value="interva_speaker")
+    @patch.object(meeting, "set_mute", return_value=True)
+    @patch.object(meeting, "inspect", return_value=("audio_choice", ("1", 389, 238, 502, 324), None))
+    def test_connect_only_on_verified_dialog(self, inspect, mute, pulse):
+        obs = {"active_window": Mock(return_value=None), "command": Mock()}
+        code = "123456789"
+        self.assertEqual(meeting.dispatch(obs, "connect", code)["state"], "attention")
+        obs["command"].assert_not_called()
+        obs["active_window"].return_value = ("1", 389, 238, 502, 324)
+        self.assertEqual(meeting.dispatch(obs, "connect", code)["state"], "connecting")
+        mute.assert_called_with(True)
+        obs["command"].assert_called_once()
+        image = Mock(size=(502, 324))
+        obs["ocr"] = Mock(
+            side_effect=["请选择会议音频的接入方式", "使用电脑音频", "请登录", "使用电脑音频"]
+        )
+        self.assertTrue(meeting.audio_choice(obs, image))
+        self.assertFalse(meeting.audio_choice(obs, image))
+
     def test_only_numeric_target(self):
         for code in ("", "123456789&url=x", "123456789\n", "12345678", "123456789012", None):
             self.assertEqual(meeting.dispatch({}, "join", code)["state"], "invalid_request")

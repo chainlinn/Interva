@@ -5,6 +5,9 @@ version=${1:-dev}
 [[ $version == dev || $version =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 2
 [[ -z $(gofmt -l cmd runtime) ]] || { echo 'Run gofmt on cmd' >&2; exit 1; }
 go vet ./...
+# Verify the private voice adapter with a synthetic card tree, without any meeting software.
+cc -Wall -Wextra -Werror -O2 -fPIC -shared runtime/voice/alsa-view.c -ldl -o /tmp/interva-alsa-view.so
+sh -n runtime/voice/desktop.sh
 go test ./...
 mkdir -p dist
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath \
@@ -37,6 +40,15 @@ import struct, sys
 png = sys.stdin.buffer.read()
 assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (1280, 800)
 print("Virtual screen OK (1280x800)")'
+
+docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
+    --mount type=bind,src=/tmp/interva-alsa-view.so,dst=/tmp/alsa-view.so,readonly \
+    --entrypoint /bin/sh --user 0 "$image" -ec '
+    mkdir -p /opt/interva/audio/asound/card0/pcm0c
+    test "$(LD_PRELOAD=/tmp/alsa-view.so ls -A /proc/asound)" = card0
+    test "$(LD_PRELOAD=/tmp/alsa-view.so ls -A /proc/asound/card0/)" = pcm0c
+    test "$(LD_PRELOAD=/tmp/alsa-view.so ls /usr/bin | wc -l)" = "$(ls /usr/bin | wc -l)"
+'
 
 # Only synthetic fixtures and distribution packages. The vendor recipe never runs in CI.
 docker run --rm --user 0 --entrypoint /bin/sh \
