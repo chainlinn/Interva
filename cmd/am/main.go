@@ -1,91 +1,210 @@
-// Command am is the operator and coding-agent entry point for Interva.
+// Command am manages a single Interva instance on a Linux Docker host.
 package main
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"os/signal"
+	"regexp"
+	"syscall"
 	"time"
 )
 
 var version = "dev"
 
-const usage = "Usage: am (version | doctor) [--json]"
+const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
+  version                 Print CLI version
+  doctor                  Check host, disk, shared memory, registry and Docker
+  host init               Install/start Docker on Debian (root only)
+  up [--image REF]        Create or start the default instance and wait for health
+  status                  Inspect the default instance
+  stop                    Stop the instance, keeping data
+  rm                      Remove a stopped instance, keeping data
+  purge --confirm default Delete the two managed volumes after rm`
 
-type engine struct {
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
-	Version string `json:"version"`
+const instance = "default"
+
+var validHost = regexp.MustCompile(`^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+var validImage = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*(:[0-9]+)?/)*[a-z0-9][a-z0-9._-]*(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$`)
+
+type options struct {
+	command, host, image, confirm string
+	json                          bool
+}
+
+func parse(args []string) (options, error) {
+	o := options{command: args[0]}
+	args = args[1:]
+	if o.command == "host" && len(args) > 0 && args[0] == "init" {
+		o.command, args = "host init", args[1:]
+	}
+	fs := flag.NewFlagSet("am", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&o.json, "json", false, "")
+	if o.command != "version" {
+		fs.StringVar(&o.host, "host", "", "")
+	}
+	switch o.command {
+	case "version", "doctor", "host init", "status", "stop", "rm":
+	case "up":
+		fs.StringVar(&o.image, "image", "", "")
+	case "purge":
+		fs.StringVar(&o.confirm, "confirm", "", "")
+	default:
+		return o, fmt.Errorf("unknown_command")
+	}
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return o, fmt.Errorf("invalid_arguments")
+	}
+	explicitHost := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "host" {
+			explicitHost = true
+		}
+	})
+	if explicitHost && !validHost.MatchString(o.host) {
+		return o, fmt.Errorf("invalid_host")
+	}
+	if o.image != "" && !validImage.MatchString(o.image) {
+		return o, fmt.Errorf("invalid_image")
+	}
+	if o.command == "purge" && o.confirm != instance {
+		return o, fmt.Errorf("confirmation_required")
+	}
+	return o, nil
 }
 
 type result struct {
-	OK      bool    `json:"ok"`
-	Version string  `json:"version"`
-	Docker  *engine `json:"docker,omitempty"`
-	Error   string  `json:"error,omitempty"`
+	OK        bool            `json:"ok"`
+	Version   string          `json:"version"`
+	Target    string          `json:"target,omitempty"`
+	Host      *hostInfo       `json:"host,omitempty"`
+	Docker    *engine         `json:"docker,omitempty"`
+	Instance  string          `json:"instance,omitempty"`
+	Container *containerState `json:"container,omitempty"`
+	Action    string          `json:"action,omitempty"`
+	Error     string          `json:"error,omitempty"`
 }
 
-func dockerVersion(ctx context.Context) (engine, error) {
-	var server engine
-	cmd := exec.CommandContext(ctx, "docker", "version", "--format", "{{json .Server}}")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+func execute(ctx context.Context, o options, call runner) (r result, err error) {
+	r.Version = version
+	if o.command == "version" {
+		return r, nil
+	}
+	r.Target = o.host
+	if r.Target == "" {
+		r.Target = "local"
+	}
+	n := node{ctx: ctx, call: call}
+	r.Host, err = n.hostInfo(o.command == "doctor")
 	if err != nil {
-		return server, err
+		return r, err
 	}
-	if err := json.Unmarshal(out, &server); err != nil || server.Version == "" {
-		return server, errors.New("invalid Docker version response")
+	if r.Host.OS != "Linux" || r.Host.Arch != "x86_64" {
+		return r, fmt.Errorf("unsupported_host")
 	}
-	return server, nil
+	if o.command == "host init" {
+		r.Action, err = n.init()
+		if err != nil {
+			return r, err
+		}
+	}
+	r.Docker, err = n.engine()
+	if err != nil {
+		return r, err
+	}
+	if o.command == "doctor" || o.command == "host init" {
+		return r, nil
+	}
+	r.Instance = instance
+	r.Container, r.Action, err = n.lifecycle(o)
+	return r, err
 }
 
-func run(args []string, stdout, stderr io.Writer, probe func(context.Context) (engine, error)) int {
-	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "help")) {
-		fmt.Fprintln(stdout, usage)
+func run(ctx context.Context, args []string, out, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+		fmt.Fprintln(out, usage)
 		return 0
 	}
-	asJSON := len(args) == 2 && args[1] == "--json"
-	if (len(args) != 1 && !asJSON) || (args[0] != "version" && args[0] != "doctor") {
-		fmt.Fprintln(stderr, usage)
-		return 2
-	}
-	info := result{OK: true, Version: version}
-	if args[0] == "doctor" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		server, err := probe(ctx)
-		switch {
-		case errors.Is(err, exec.ErrNotFound):
-			info.Error = "docker_cli_missing"
-		case err != nil:
-			info.Error = "docker_unreachable"
-		default:
-			info.Docker = &server
-			if server.OS != "linux" || server.Arch != "amd64" {
-				info.Error = "unsupported_docker_platform"
+	o, err := parse(args)
+	code := 0
+	r := result{Version: version}
+	if err != nil {
+		code = 2
+		for _, a := range args {
+			if a == "--json" {
+				o.json = true
 			}
 		}
-		info.OK = info.Error == ""
+	} else {
+		timeout := 30 * time.Second
+		if o.command == "up" || o.command == "host init" {
+			timeout = 12 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		r, err = execute(ctx, o, transport(o.host))
+		if err != nil {
+			code = 1
+		}
+		if ctx.Err() != nil {
+			code = 1
+			err = fmt.Errorf("interrupted_or_timed_out")
+		}
 	}
-	if asJSON {
-		if err := json.NewEncoder(stdout).Encode(info); err != nil {
+	r.OK = err == nil
+	if err != nil {
+		r.Error = err.Error()
+	}
+	if o.json {
+		if json.NewEncoder(out).Encode(r) != nil {
 			return 1
 		}
-	} else if !info.OK {
-		fmt.Fprintln(stderr, info.Error)
-	} else if info.Docker != nil {
-		fmt.Fprintf(stdout, "Docker %s (%s/%s)\n", info.Docker.Version, info.Docker.OS, info.Docker.Arch)
 	} else {
-		fmt.Fprintln(stdout, "am", info.Version)
+		if r.Target != "" {
+			fmt.Fprintf(out, "target=%s", r.Target)
+			if r.Host != nil {
+				fmt.Fprintf(out, " host=%s", r.Host.Name)
+			}
+			fmt.Fprintln(out)
+		}
+		if r.Host != nil && o.command == "doctor" {
+			fmt.Fprintf(out, "%s/%s disk=%d MiB shm=%d MiB ghcr_tcp=%t\n", r.Host.OS, r.Host.Arch, r.Host.DiskMiB, r.Host.ShmMiB, r.Host.RegistryTCP)
+		}
+		if r.Docker != nil {
+			fmt.Fprintf(out, "Docker %s (%s/%s)\n", r.Docker.Version, r.Docker.OS, r.Docker.Arch)
+		}
+		if r.Container != nil {
+			fmt.Fprintf(out, "%s %s health=%s image=%s\n", r.Instance, r.Container.State, r.Container.Health, r.Container.Image)
+		}
+		if r.Action != "" {
+			fmt.Fprintln(out, r.Action)
+		}
+		if code == 2 {
+			fmt.Fprintln(stderr, usage)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, r.Error)
+			if r.Error == "docker_cli_missing" {
+				fmt.Fprint(stderr, "Run am host init")
+				if o.host != "" {
+					fmt.Fprint(stderr, " --host ", o.host)
+				}
+				fmt.Fprintln(stderr)
+			}
+		} else if o.command == "version" {
+			fmt.Fprintln(out, "am", version)
+		}
 	}
-	if !info.OK {
-		return 1
-	}
-	return 0
+	return code
 }
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, dockerVersion)) }
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}

@@ -5,7 +5,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
         ca-certificates dbus-daemon dbus-x11 fonts-noto-cjk openbox scrot tini x11-utils xauth xdotool xvfb \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 meeting \
-    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin meeting
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin meeting \
+    && install -d -m 0700 -o 10001 -g 10001 /workspace /home/meeting
+
+LABEL io.interva.runtime="display-v1"
 
 ENV HOME=/home/meeting DISPLAY=:101 XDG_RUNTIME_DIR=/tmp/interva \
     XAUTHORITY=/tmp/interva/Xauthority XDG_SESSION_TYPE=x11 LIBGL_ALWAYS_SOFTWARE=1
