@@ -41,6 +41,7 @@ type containerState struct {
 	Client   string `json:"client"`
 	Account  string `json:"account"`
 	HasAgent bool   `json:"has_agent"`
+	HasVoice bool   `json:"has_voice"`
 }
 
 func absent() *containerState {
@@ -79,6 +80,7 @@ func (n node) container() (*containerState, error) {
 	}
 	s := &containerState{ID: c.ID, ImageID: c.Image, Image: c.Config.Labels[imageRef], State: c.State.Status, Health: "none", Client: "not_installed", Account: "unknown"}
 	s.HasAgent = c.Config.Labels["io.interva.agent"] == "pi-v1"
+	s.HasVoice = c.Config.Labels["io.interva.voice"] == "xasr-v1"
 	if c.Config.Labels["io.interva.client"] == "wemeet" {
 		s.Client = "stopped"
 		if s.State == "running" {
@@ -149,7 +151,7 @@ func (n node) purge() error {
 	return nil
 }
 
-func (n node) resolveImage(ref string) (string, string, error) {
+func (n node) resolveImage(ref string) (string, string, bool, error) {
 	build := ref == "" && version == "dev"
 	if ref == "" {
 		ref = registry + ":" + version
@@ -160,29 +162,29 @@ func (n node) resolveImage(ref string) (string, string, error) {
 	}
 	found, err := n.inspect("image", ref, &img)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	if !found {
 		if build {
 			archive, err := runtime.Context()
 			if err != nil {
-				return "", "", errors.New("runtime_context_failed")
+				return "", "", false, errors.New("runtime_context_failed")
 			}
 			if _, err = n.call(n.ctx, bytes.NewReader(archive), "docker", "--host", "unix:///var/run/docker.sock", "build", "--platform", "linux/amd64", "--tag", ref, "-"); err != nil {
-				return "", "", errors.New("image_build_failed")
+				return "", "", false, errors.New("image_build_failed")
 			}
 		} else if _, err = n.docker("pull", "--platform", "linux/amd64", ref); err != nil {
-			return "", "", errors.New("image_pull_failed")
+			return "", "", false, errors.New("image_pull_failed")
 		}
 		found, err = n.inspect("image", ref, &img)
 		if err != nil || !found {
-			return "", "", errors.New("image_inspect_failed")
+			return "", "", false, errors.New("image_inspect_failed")
 		}
 	}
 	if img.ID == "" || img.Os != "linux" || img.Architecture != "amd64" || img.Config.Labels["io.interva.runtime"] != "display-v1" {
-		return "", "", errors.New("incompatible_image")
+		return "", "", false, errors.New("incompatible_image")
 	}
-	return ref, img.ID, nil
+	return ref, img.ID, img.Config.Labels["io.interva.voice"] == "xasr-v1", nil
 }
 
 func (n node) create(o options) (string, error) {
@@ -190,7 +192,7 @@ func (n node) create(o options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ref, id, err := n.resolveImage(o.image)
+	ref, id, voiceImage, err := n.resolveImage(o.image)
 	if err != nil {
 		return "", err
 	}
@@ -206,6 +208,12 @@ func (n node) create(o options) (string, error) {
 			return "", err
 		}
 	}
+	if o.voice {
+		ref, id, err = n.derive(ref, id, "voice")
+		if err != nil {
+			return "", err
+		}
+	}
 	if err := n.prepareVolumes(vols); err != nil {
 		return "", err
 	}
@@ -213,7 +221,12 @@ func (n node) create(o options) (string, error) {
 		"--name", name, "--hostname", name, "--label", imageRef+"="+ref, "--restart", "unless-stopped",
 		"--shm-size", "512m", "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--user", "10001:10001",
 		"--mount", "type=volume,src="+name+"-profile,dst=/home/meeting",
-		"--mount", "type=volume,src="+name+"-workspace,dst=/workspace", id)
+		"--mount", "type=volume,src="+name+"-workspace,dst=/workspace")
+	// Explicit rollback to a trusted voice image also needs the relay mount.
+	if o.voice || (o.image != "" && voiceImage) {
+		args = append(args, "--volume", voiceDir+":/run/interva-tts:ro")
+	}
+	args = append(args, id)
 	out, err := n.docker(args...)
 	if err != nil {
 		return "", errors.New("container_create_failed")
@@ -258,7 +271,7 @@ func (n node) lifecycle(o options) (*containerState, string, error) {
 	case "status":
 		return c, "", nil
 	case "up":
-		if c.ID != "" && ((o.meeting && c.Client == "not_installed") || (o.agent && !c.HasAgent)) {
+		if c.ID != "" && ((o.meeting && c.Client == "not_installed") || (o.agent && !c.HasAgent) || (o.voice && !c.HasVoice)) {
 			return c, "", errors.New("image_mismatch")
 		}
 		if c.ID != "" && o.image != "" && c.Image != o.image {

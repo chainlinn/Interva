@@ -5,6 +5,7 @@
 !AGENTS.md
 !agent.mjs
 !tools.mjs
+!voice.mjs
 !queue.mjs
 !ctl.mjs
 !ctl.sh

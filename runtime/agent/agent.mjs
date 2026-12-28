@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node
 import { join } from 'node:path';
 import { Fault, Waiting } from './queue.mjs';
 import { capabilities } from './tools.mjs';
+import { voiceEnabled, voiceCapabilities } from './voice.mjs';
 
 const prompt = readFileSync(new URL('./AGENTS.md', import.meta.url), 'utf8');
 
@@ -66,6 +67,7 @@ export async function runPi({
   check = false,
   requireTools = [],
   grounded = false,
+  audio = false,
 }) {
   const config = gateway.config;
   if (!config) throw new Waiting('model_required');
@@ -88,6 +90,10 @@ export async function runPi({
     },
   };
   const allowed = check ? {} : capabilities(files);
+  if (audio && !check) {
+    if (!voiceEnabled) throw new Waiting('voice_not_enabled');
+    Object.assign(allowed, voiceCapabilities());
+  }
   const completed = new Set();
   let blocked,
     toolError,
@@ -138,8 +144,11 @@ export async function runPi({
         // validates its arguments, and actual success is verified independently.
         onPayload: (body) => {
           if (!required) return body;
-          return { ...body, parallel_tool_calls: false,
-            tools: body.tools.filter((tool) => tool.function.name === required) };
+          return {
+            ...body,
+            parallel_tool_calls: false,
+            tools: body.tools.filter((tool) => tool.function.name === required),
+          };
         },
         apiKey: config.api_key || 'interva-local',
         maxTokens: 1024,
@@ -189,7 +198,8 @@ export async function runPi({
   } catch (e) {
     if (e instanceof Waiting || e === toolError || e.message === 'missing_tool_evidence' || signal.aborted)
       throw e;
-    if (gateway.config === config && !(e instanceof Fault && e.message === 'model_output_limit')) gateway.state = 'error';
+    if (gateway.config === config && !(e instanceof Fault && e.message === 'model_output_limit'))
+      gateway.state = 'error';
     throw e instanceof Fault ? e : new Fault('model_failed');
   } finally {
     signal.removeEventListener('abort', abort);

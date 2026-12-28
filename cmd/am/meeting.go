@@ -18,15 +18,18 @@ import (
 
 // Build a private derivative on the Docker host. Only the recipe crosses SSH.
 func (n node) meetingImage(base, baseID string) (string, string, error) {
-	return n.derive(base, baseID, false)
+	return n.derive(base, baseID, "meeting")
 }
 func (n node) agentImage(base, baseID string) (string, string, error) {
-	return n.derive(base, baseID, true)
+	return n.derive(base, baseID, "agent")
 }
-func (n node) derive(base, baseID string, agent bool) (string, string, error) {
-	recipe, kind := runtime.MeetingContext, "meeting"
-	if agent {
-		recipe, kind = runtime.AgentContext, "agent"
+func (n node) derive(base, baseID, kind string) (string, string, error) {
+	recipe := runtime.MeetingContext
+	switch kind {
+	case "agent":
+		recipe = runtime.AgentContext
+	case "voice":
+		recipe = runtime.VoiceContext
 	}
 	context, err := recipe()
 	if err != nil {
@@ -49,7 +52,10 @@ func (n node) derive(base, baseID string, agent bool) (string, string, error) {
 		}
 		found, err = n.inspect("image", ref, &image)
 	}
-	if agent && image.Config.Labels["io.interva.agent"] != "pi-v1" {
+	if kind == "voice" && image.Config.Labels["io.interva.voice"] != "xasr-v1" {
+		return "", "", errors.New("incompatible_voice_image")
+	}
+	if kind != "meeting" && image.Config.Labels["io.interva.agent"] != "pi-v1" {
 		return "", "", errors.New("incompatible_agent_image")
 	}
 	if err != nil || !found || image.ID == "" || image.Config.Labels["io.interva.client"] != "wemeet" || image.Config.Labels["io.interva.runtime"] != "display-v1" {

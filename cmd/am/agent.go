@@ -18,14 +18,36 @@ import (
 )
 
 type agentOptions struct {
+	voice, audio                                     bool
+	style, input                                     string
+	listenTimeout                                    time.Duration
 	rpc, agent, positional, keyStdin, noKey          bool
 	value, url, model, file, at, requestID, required string
 	delay                                            time.Duration
 }
 
+func isVoiceCommand(cmd string) bool {
+	switch cmd {
+	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test":
+		return true
+	}
+	return false
+}
+
 func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 	o.rpc = true
+	if o.command == "ask" || o.command == "task submit" {
+		fs.BoolVar(&o.audio, "voice", false, "")
+	}
 	switch o.command {
+	case "speak":
+		o.positional = true
+		fs.StringVar(&o.style, "style", "", "")
+	case "listen":
+		fs.DurationVar(&o.listenTimeout, "timeout", 15*time.Second, "")
+	case "interrupt", "audio status", "audio test":
+	case "transcribe":
+		fs.StringVar(&o.input, "input", "", "")
 	case "task submit", "task check":
 		fs.StringVar(&o.requestID, "request-id", "", "")
 		fs.StringVar(&o.at, "at", "", "")
@@ -53,6 +75,12 @@ func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 }
 
 func (o *options) validateAgentFlags() error {
+	if o.command == "listen" && (o.listenTimeout < time.Second || o.listenTimeout > 60*time.Second || o.listenTimeout%time.Second != 0) {
+		return errors.New("invalid_timeout")
+	}
+	if o.command == "transcribe" && o.input == "" {
+		return errors.New("input_required")
+	}
 	if o.positional && strings.TrimSpace(o.value) == "" {
 		return errors.New("missing_argument")
 	}
@@ -78,7 +106,20 @@ func (o *options) validateAgentFlags() error {
 	return nil
 }
 
+type voiceStatus struct {
+	STT        string `json:"stt"`
+	VAD        string `json:"vad"`
+	Microphone string `json:"microphone"`
+	Speaker    string `json:"speaker"`
+	Output     string `json:"output"`
+	Listening  bool   `json:"listening"`
+	Detected   bool   `json:"speech_detected"`
+	Pending    bool   `json:"pending_speech"`
+	Relay      bool   `json:"tts_relay"`
+}
+
 type agentStatus struct {
+	Voice      *voiceStatus  `json:"voice,omitempty"`
 	State      string        `json:"state"`
 	Model      string        `json:"model"`
 	ModelState string        `json:"model_state"`
@@ -102,7 +143,7 @@ type activity struct {
 	Tool   string `json:"tool"`
 }
 
-var errorCode = regexp.MustCompile(`^[a-z_]{2,64}$`)
+var errorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{1,63}$`)
 
 func (n node) rpc(id string, payload map[string]any) (json.RawMessage, error) {
 	data, err := json.Marshal(payload)
@@ -110,6 +151,10 @@ func (n node) rpc(id string, payload map[string]any) (json.RawMessage, error) {
 		return nil, errors.New("invalid_request")
 	}
 	out, err := n.call(n.ctx, bytes.NewReader(data), "docker", "--host", "unix:///var/run/docker.sock", "exec", "-i", id, "interva-ctl")
+	return rpcResult(out, err)
+}
+
+func rpcResult(out []byte, err error) (json.RawMessage, error) {
 	var reply struct {
 		OK    bool            `json:"ok"`
 		Data  json.RawMessage `json:"data"`
@@ -138,7 +183,25 @@ func (n node) agentStatus(id string) (*agentStatus, error) {
 
 func (n node) agentCommand(o options, id string) (json.RawMessage, error) {
 	req := map[string]any{"op": o.command}
+	if o.audio {
+		req["audio"] = true
+	}
 	switch o.command {
+	case "speak":
+		req["text"], req["style"] = o.value, o.style
+	case "listen":
+		req["timeout"] = int(o.listenTimeout / time.Second)
+	case "transcribe":
+		f, err := os.Open(o.input)
+		if err != nil {
+			return nil, errors.New("cannot_read_wav")
+		}
+		defer f.Close()
+		stat, err := f.Stat()
+		if err != nil || !stat.Mode().IsRegular() || stat.Size() <= 44 || stat.Size() > 12000000 {
+			return nil, errors.New("invalid_wav_size")
+		}
+		return rpcResult(n.call(n.ctx, io.LimitReader(f, 12000001), "docker", "--host", "unix:///var/run/docker.sock", "exec", "-i", id, "interva-ctl", "transcribe"))
 	case "model set":
 		req["base_url"], req["model"] = o.url, o.model
 		if !o.noKey {

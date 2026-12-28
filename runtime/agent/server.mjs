@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { Queue, Fault, Waiting } from './queue.mjs';
 import { Gateway, runPi } from './agent.mjs';
 import { taskFiles, names, authStatus, schedule, capabilities } from './tools.mjs';
+import { voice, voiceEnabled, voiceNames } from './voice.mjs';
 
 // This runtime owns the queue even if every management connection disappears.
 export class Runtime {
@@ -50,6 +51,7 @@ export class Runtime {
           signal: abort.signal,
           requireTools: task.require_tools,
           grounded: task.kind === 'agent',
+          audio: task.audio === true,
         });
       }
       if (abort.signal.aborted) throw new Fault('task_timeout');
@@ -70,7 +72,17 @@ export class Runtime {
   async dispatch(p) {
     const q = this.queue;
     if (!p || typeof p !== 'object') throw new Fault('invalid_request');
+    const permitted = voiceEnabled && p.audio === true ? [...names, ...voiceNames] : names;
+    if (p.audio === true && !voiceEnabled) throw new Fault('voice_not_enabled');
     switch (p.op) {
+      case 'audio status':
+        return voice({ op: 'status' });
+      case 'audio test':
+        return voice({ op: 'test' });
+      case 'speak':
+      case 'listen':
+      case 'interrupt':
+        return voice(p);
       case 'ping':
         return { ready: true };
       case 'status':
@@ -79,13 +91,20 @@ export class Runtime {
           current_task: this.current?.id || '',
           ...this.gateway.status(),
           tmeet: await authStatus(),
+          voice: voiceEnabled
+            ? await voice({ op: 'local_status' }).catch(() => ({ output: 'offline' }))
+            : undefined,
           tasks: q.list(8),
           events: q.logs(),
         };
       case 'tools':
-        return { tools: names };
+        return { tools: names, optional_voice: voiceEnabled ? voiceNames : [] };
       case 'model status':
-        return { ...this.gateway.status(), endpoint: this.gateway.config ? new URL(this.gateway.config.base_url).origin : '', has_key: !!this.gateway.config?.api_key };
+        return {
+          ...this.gateway.status(),
+          endpoint: this.gateway.config ? new URL(this.gateway.config.base_url).origin : '',
+          has_key: !!this.gateway.config?.api_key,
+        };
       case 'model set':
       case 'model clear':
         if (this.current || this.testing) throw new Fault('agent_busy');
@@ -112,8 +131,8 @@ export class Runtime {
         if (
           p.require_tools !== undefined &&
           (!Array.isArray(p.require_tools) ||
-            p.require_tools.length > 6 ||
-            p.require_tools.some((name) => !names.includes(name)))
+            p.require_tools.length > permitted.length ||
+            p.require_tools.some((name) => !permitted.includes(name)))
         )
           throw new Fault('invalid_tool');
         return q.submit({ ...p, kind: 'agent' });
@@ -184,6 +203,11 @@ function main() {
   });
   server.listen(socket, () => chmodSync(socket, 0o600));
   const desktop = spawn('/usr/local/bin/interva-meeting', [], { stdio: 'ignore' });
+  const worker = voiceEnabled
+    ? spawn('/opt/interva/audio/venv/bin/python3', ['-B', '/opt/interva/audio/audio.py'], {
+        stdio: ['ignore', 'ignore', 'inherit'],
+      })
+    : null;
   const timer = setInterval(() => runtime.tick().catch(() => shutdown(1)), 500);
   let exiting = false;
   function shutdown(code) {
@@ -195,11 +219,14 @@ function main() {
       runtime.current.abort.abort();
     }
     server.close();
+    worker?.kill('SIGTERM');
     desktop.kill('SIGTERM');
     runtime.queue.db.close();
     process.exit(code);
   }
   for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => shutdown(0));
+  worker?.once('exit', () => shutdown(1));
+  worker?.once('error', () => shutdown(1));
   desktop.once('exit', () => shutdown(1));
   desktop.once('error', () => shutdown(1));
 }

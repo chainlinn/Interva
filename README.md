@@ -2,7 +2,7 @@
 
 [![Linux amd64 CI](https://github.com/chainlinn/Interva/actions/workflows/build.yml/badge.svg)](https://github.com/chainlinn/Interva/actions/workflows/build.yml)
 
-Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持只读检查、截图与日程查询，尚未自动入会或接入通话音频。
+Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。已验证单轮语音追问，真实会议的入会与通话仍待验收。
 
 [Agent 使用指南](AGENT.md) · [发布与实施计划](PLAN.md)
 
@@ -34,6 +34,19 @@ am ui
 ```
 
 无需配置模型即可运行 `am task check` 做离线诊断。模型、日程授权、去重、取消、恢复、文件导出和面板访问详见 [AGENT.md](AGENT.md)。账号卷与工作卷可能含敏感数据，请勿公开。客户端登录和 `tmeet` 授权独立。
+
+## 启用语音
+
+在 Docker 主机上运行 `am up --voice` 即可启用容器内语音识别和虚拟音频，包含 `--agent` 的能力。已有实例需先确认没有会议或活动任务，再依次执行 `am stop`、`am rm`，保留两个卷。首次构建还需要访问 PyPI 和 GitHub，目标机按摘要校验模型并保存在私有镜像中。
+
+合成使用已有的 VoxCPM2 服务。当前适配器要求 Docker 主机的 HC 能连接名为 `omni` 的设备，该设备本机的 `127.0.0.1:8808` 提供语音接口。按 [语音部署指南](VOICE.md) 配置一次转接服务即可。仅使用本地转写时可跳过此步骤。
+
+```sh
+am up --voice
+am audio status --json
+am audio test --json        # 固定短句合成后直接转写，不播放、不采集
+am transcribe --input sample.wav --json
+```
 
 ## 登录与观察
 
@@ -77,13 +90,13 @@ am status --host interview-host --json
 | `am version` | 查看 CLI 版本，无需连接服务器 |
 | `am doctor` | 检查目标、系统架构、根分区和 `/dev/shm` 可用空间、到 GHCR 的 TCP 443 连接以及 Docker 引擎 |
 | `am host init` | 在 systemd 管理的 Debian amd64 上按需安装并启动 Docker，已有可用引擎时不修改系统 |
-| `am up` | 默认启动通用显示环境。`--meeting` 启动私有会议镜像，`--agent` 追加 Pi 与工具，`--image REF` 可选择已构建的兼容镜像 |
+| `am up` | 默认启动通用显示环境。`--meeting` 启动私有会议镜像，`--agent` 追加 Pi 与工具，`--voice` 再启用语音，`--image REF` 可选择已构建的兼容镜像 |
 | `am status` | 只读查询实例。未创建时报告 `absent` |
 | `am stop` | 停止容器并保留数据。显式停止的容器不会随 Docker 自动启动 |
 | `am rm` | 只移除已停止的自有容器，保留两个卷 |
 | `am purge --confirm default` | **不可逆**。容器已移除时，显式清除当前目标上确定归属于 `default` 的两个卷 |
 
-`--json` 在标准输出中返回单个 JSON 对象。退出码 0 表示命令成功，1 表示执行失败，2 表示参数无效。`ok` 表示操作是否成功，`container.state` 与 `container.health` 分别表示 Docker 的运行和健康状态。`healthy` 只代表虚拟显示服务健康。纯显示实例报告 `client=not_installed`。会议实例还需判断 `container.client=running` 和 `container.account=ready`。其他账号状态包括 `login_required`、`consent`、`scan`、`confirm`、`expired`、`reauth_required`、`attention` 和 `unknown`。`ghcr_tcp_reachable` 只测 TCP 连通性，无法验证镜像权限；断网时仍可复用缓存的镜像。
+`--json` 在标准输出中返回单个 JSON 对象。退出码 0 表示命令成功，1 表示执行失败，2 表示参数无效。`ok` 表示操作是否成功，`container.state` 与 `container.health` 分别表示 Docker 的运行和健康状态。`healthy` 表示当前镜像的健康检查通过。语音镜像检查显示服务、Agent、PulseAudio 和语音进程的套接字，远端合成可用性需单独查看 `am audio status`。纯显示实例报告 `client=not_installed`。会议实例还需判断 `container.client=running` 和 `container.account=ready`。其他账号状态包括 `login_required`、`consent`、`scan`、`confirm`、`expired`、`reauth_required`、`attention` 和 `unknown`。`ghcr_tcp_reachable` 只测 TCP 连通性，无法验证镜像权限；断网时仍可复用缓存的镜像。
 
 `interva-default-profile` 挂载到 `/home/meeting`，`interva-default-workspace` 挂载到 `/workspace`。容器以 UID 10001 运行，启用 `no-new-privileges`、`--cap-drop ALL`、512 MiB 共享内存上限和 `unless-stopped` 重启策略。不要挂载宿主 Docker socket、真实账号目录或 SSH 密钥。
 

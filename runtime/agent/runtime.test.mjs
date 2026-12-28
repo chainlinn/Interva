@@ -58,6 +58,19 @@ test('missing gateway pauses, manual retry is explicit', async (t) => {
   await assert.rejects(runtime.dispatch({ op: 'shell' }), /unsupported_action/);
 });
 
+test('voice is opt-in, persisted and part of the idempotency key', async (t) => {
+  const f = fixture(t);
+  const spec = { text: 'test', request_id: 'audio-test', require_tools: ['speak'] };
+  await assert.rejects(f.runtime.dispatch({ op: 'task submit', ...spec }), /invalid_tool/);
+  await assert.rejects(f.runtime.dispatch({ op: 'ask', audio: true, text: 'test' }), /voice_not_enabled/);
+  assert.deepEqual((await f.runtime.dispatch({ op: 'tools' })).optional_voice, []);
+  const { task_id } = f.runtime.queue.submit({ ...spec, audio: true });
+  const { queue } = f.restart();
+  assert.equal(queue.get(task_id).audio, true);
+  assert.throws(() => queue.submit(spec), /request_id_conflict/);
+  assert.doesNotMatch(JSON.stringify(queue.list()), /audio-test|speak/);
+});
+
 test('workspace and gateway isolation', async (t) => {
   const { dir, runtime } = fixture(t);
   const { task_id: id } = runtime.queue.submit({ text: 'private prompt' });
@@ -91,6 +104,7 @@ test('real Pi loop, tool evidence, sanitized events and missing evidence', async
     const payload = JSON.parse(await new Response(req).text());
     assert.equal(req.headers.authorization, 'Bearer test-only');
     assert.equal(req.url, '/v1/chat/completions');
+    assert.ok(payload.tools.every((tool) => !['speak', 'listen', 'interrupt'].includes(tool.function.name)));
     const first = ++count === 1;
     if (first) assert.equal(payload.tool_choice.function.name, 'workspace_write');
     const delta = first

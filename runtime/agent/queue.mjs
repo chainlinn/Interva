@@ -50,7 +50,7 @@ export class Queue {
     }
   }
 
-  submit({ text, after = 0, at = '', request_id = '', kind = 'agent', require_tools = [] }) {
+  submit({ text, after = 0, at = '', request_id = '', kind = 'agent', require_tools = [], audio = false }) {
     if (
       !['agent', 'check', 'ask'].includes(kind) ||
       typeof text !== 'string' ||
@@ -67,7 +67,14 @@ export class Queue {
       (at && (after || !Number.isFinite(Date.parse(at))))
     )
       throw new Fault('invalid_time');
-    const spec = JSON.stringify({ text, kind, after, at, require_tools });
+    const spec = JSON.stringify({
+      text,
+      kind,
+      after,
+      at,
+      require_tools,
+      ...(audio === true ? { audio: true } : {}),
+    });
     return this.transaction(() => {
       const existing = request_id
         ? this.db.prepare('SELECT * FROM tasks WHERE request_id=?').get(request_id)

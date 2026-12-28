@@ -1,0 +1,21 @@
+[Unit]
+Description=Interva voice-only relay to Omni via the host HC connection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+StateDirectory=interva-tts
+StateDirectoryMode=0711
+ExecStart=/usr/local/bin/am audio relay
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

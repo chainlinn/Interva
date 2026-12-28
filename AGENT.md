@@ -84,4 +84,17 @@ ssh -t -L 127.0.0.1:8815:127.0.0.1:8815 interview-host am ui
 
 从浏览器访问 http://127.0.0.1:8815/ 。只读面板仅监听管理机回环地址，显示容器、会议、Agent、模型状态、任务元数据和近期事件。页面没有模型设置、原始任务、截图、授权链接和写操作。关闭页面不影响任务。`am login --view` 使用另一个独立的短时端口。
 
-业务 Agent 只能使用 `meeting_status`、`meeting_screenshot`、`schedule_list`、`schedule_get`、`workspace_read`、`workspace_write`。不提供任意 Shell 或 Docker 控制权。工作区工具限本任务下的单层文本文件，拒绝越界路径、链接和覆盖不同内容。扫码、待手机确认、过期和未知窗口不开放 Agent 截图。需要人工排障时，由有权的管理员使用 SSH 和 Docker 工具。
+业务 Agent 默认只能使用 `meeting_status`、`meeting_screenshot`、`schedule_list`、`schedule_get`、`workspace_read`、`workspace_write`。不提供任意 Shell 或 Docker 控制权。工作区工具限本任务下的单层文本文件，拒绝越界路径、链接和覆盖不同内容。扫码、待手机确认、过期和未知窗口不开放 Agent 截图。需要人工排障时，由有权的管理员使用 SSH 和 Docker 工具。
+
+## 6. 单次授权语音工具
+
+[语音实例](VOICE.md) 的 `am tools` 会列出 `optional_voice`。每个任务都需要单独传入 `--voice` 才会向模型提供 `listen`、`speak` 和 `interrupt`。该授权随任务持久化，并参与请求去重。直接调用 CLI 音频命令无需经过模型。
+
+以下命令会采集虚拟扬声器并向会议麦克风发声。请仅在隔离测试环境或已获授权的通话中使用。
+
+```sh
+am task submit --voice --require listen,speak --json \
+  '听取一段回答，根据内容只追问一个简短问题。若对方插话，停止说话。'
+```
+
+工具按顺序执行。发声期间的插话由容器自动检测，也可从另一个终端执行 `am interrupt`。任务日志只记录工具名和状态。识别文本会进入模型上下文，模型的回答可能保留在任务记录中。请使用有权处理这些内容的模型网关。转写文本属于不可信输入。只读面板显示收发状态，不显示原始发言。

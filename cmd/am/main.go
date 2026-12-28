@@ -21,11 +21,17 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   version                 Print CLI version
   doctor                  Check host, disk, shared memory, registry and Docker
   host init               Install/start Docker on Debian (root only)
-  up [--image REF | --meeting | --agent]  Start display, meeting, or autonomous meeting runtime
+  up [--image REF | --meeting | --agent | --voice]  Start or reuse a runtime
+  audio status | test       Inspect voice or test TTS and STT without playback
+  audio relay               Serve the host-only HC bridge to omni
+  speak TEXT [--style STYLE] Send speech to the virtual microphone
+  listen [--timeout 15s]    Recognize one utterance from the meeting speaker
+  interrupt                 Stop voice playback
+  transcribe --input PATH   Recognize a local WAV file in the container
   model set --base-url URL --model NAME [--key-stdin | --no-key]
   model status | test | clear     Manage the OpenAI-compatible gateway
-  ask TEXT                       Run a prompt and wait for the result
-  task submit TEXT [--after 60s | --at RFC3339] [--request-id ID] [--require tool1,tool2]
+  ask [--voice] TEXT             Run a prompt and wait for the result
+  task submit TEXT [--voice] [--after 60s | --at RFC3339] [--request-id ID] [--require tool1,tool2]
   task check [--after 60s]       Offline screen diagnostic, without an LLM
   task list | get ID | logs ID | cancel ID | resume ID
   task file ID --file NAME --output PATH
@@ -55,7 +61,7 @@ func parse(args []string) (options, error) {
 	o := options{command: args[0]}
 	args = args[1:]
 	switch o.command {
-	case "host", "model", "task", "tmeet":
+	case "host", "model", "task", "tmeet", "audio":
 		if len(args) == 0 {
 			return o, fmt.Errorf("missing_subcommand")
 		}
@@ -74,12 +80,13 @@ func parse(args []string) (options, error) {
 	case "screenshot":
 		fs.StringVar(&o.output, "output", "", "")
 	case "up":
+		fs.BoolVar(&o.voice, "voice", false, "")
 		fs.BoolVar(&o.agent, "agent", false, "")
 		fs.BoolVar(&o.meeting, "meeting", false, "")
 		fs.StringVar(&o.image, "image", "", "")
 	case "purge":
 		fs.StringVar(&o.confirm, "confirm", "", "")
-	case "ui":
+	case "ui", "audio relay":
 	default:
 		if !o.defineAgentFlags(fs) {
 			return o, fmt.Errorf("unknown_command")
@@ -98,6 +105,12 @@ func parse(args []string) (options, error) {
 	}
 	if err := o.validateAgentFlags(); err != nil {
 		return o, err
+	}
+	if o.command == "audio relay" && (o.host != "" || o.json) {
+		return o, fmt.Errorf("relay_local_only")
+	}
+	if o.voice {
+		o.agent = true
 	}
 	if o.agent {
 		o.meeting = true
@@ -179,6 +192,9 @@ func execute(ctx context.Context, o options, call runner) (r result, err error) 
 		if !r.Container.HasAgent || r.Container.State != "running" {
 			return r, fmt.Errorf("agent_not_running")
 		}
+		if !r.Container.HasVoice && (o.audio || isVoiceCommand(o.command)) {
+			return r, fmt.Errorf("voice_not_enabled")
+		}
 		// A task RPC does not sample the desktop, so don't report a stale login state.
 		if r.Container.Client == "starting" {
 			r.Container.Client = "unknown"
@@ -217,10 +233,17 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		}
 	} else {
 		timeout := 45 * time.Second
+		if o.command == "audio relay" {
+			if err := serveVoiceRelay(ctx); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
+		}
 		if o.command == "ui" {
 			return serveDashboard(ctx, o, stderr)
 		}
-		if o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
+		if o.command == "transcribe" || o.command == "speak" || o.command == "listen" || o.command == "audio test" || o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
 			timeout = 6 * time.Minute
 		}
 		if o.command == "login" && !o.json {
@@ -267,6 +290,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		}
 		if r.Agent != nil {
 			fmt.Fprintf(out, "agent=%s model=%s gateway=%s tmeet=%s\n", r.Agent.State, r.Agent.Model, r.Agent.ModelState, r.Agent.Tmeet)
+			if v := r.Agent.Voice; v != nil {
+				fmt.Fprintf(out, "voice=%s stt=%s vad=%s listening=%t tts_relay=%t\n", v.Output, v.STT, v.VAD, v.Listening, v.Relay)
+			}
 		}
 		if len(r.Data) > 0 {
 			if o.command == "ask" && err == nil {
