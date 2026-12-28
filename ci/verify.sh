@@ -7,6 +7,7 @@ version=${1:-dev}
 go vet ./...
 # Verify the private voice adapter with a synthetic card tree, without any meeting software.
 cc -Wall -Wextra -Werror -O2 -fPIC -shared runtime/voice/alsa-view.c -ldl -o /tmp/interva-alsa-view.so
+cc -Wall -Wextra -Werror ci/test-alsa-view.c -o /tmp/interva-alsa-test
 sh -n runtime/voice/desktop.sh
 go test ./...
 mkdir -p dist
@@ -43,11 +44,10 @@ print("Virtual screen OK (1280x800)")'
 
 docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
     --mount type=bind,src=/tmp/interva-alsa-view.so,dst=/tmp/alsa-view.so,readonly \
+    --mount type=bind,src=/tmp/interva-alsa-test,dst=/tmp/alsa-test,readonly \
     --entrypoint /bin/sh --user 0 "$image" -ec '
     mkdir -p /opt/interva/audio/asound/card0/pcm0c
-    test "$(LD_PRELOAD=/tmp/alsa-view.so ls -A /proc/asound)" = card0
-    test "$(LD_PRELOAD=/tmp/alsa-view.so ls -A /proc/asound/card0/)" = pcm0c
-    test "$(LD_PRELOAD=/tmp/alsa-view.so ls /usr/bin | wc -l)" = "$(ls /usr/bin | wc -l)"
+    LD_PRELOAD=/tmp/alsa-view.so /tmp/alsa-test
 '
 
 # Only synthetic fixtures and distribution packages. The vendor recipe never runs in CI.
