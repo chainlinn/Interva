@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${1:-dev}
 [[ $version == dev || $version =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 2
-[[ -z $(gofmt -l cmd) ]] || { echo 'Run gofmt on cmd' >&2; exit 1; }
+[[ -z $(gofmt -l cmd runtime) ]] || { echo 'Run gofmt on cmd' >&2; exit 1; }
 go vet ./...
 go test ./...
 mkdir -p dist
@@ -37,3 +37,12 @@ import struct, sys
 png = sys.stdin.buffer.read()
 assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (1280, 800)
 print("Virtual screen OK (1280x800)")'
+
+# Only synthetic fixtures and distribution packages. The vendor recipe never runs in CI.
+docker run --rm --user 0 --entrypoint /bin/sh \
+    --mount "type=bind,src=$PWD/runtime/meeting,dst=/tests,readonly" "$image" -ec '
+    export DEBIAN_FRONTEND=noninteractive OMP_THREAD_LIMIT=1
+    apt-get update -qq
+    apt-get install -qq --no-install-recommends python3-pil python3-zxing-cpp tesseract-ocr tesseract-ocr-chi-sim
+    python3 -B /tests/test_observe.py
+'

@@ -1,22 +1,28 @@
-// Package runtime bundles the public display runtime for source builds of am.
+// Package runtime bundles the two build recipes. No local profiles or vendor binaries.
 package runtime
 
 import (
 	"archive/tar"
 	"bytes"
 	"embed"
-	"io"
 )
 
-//go:embed Dockerfile entrypoint.sh
+//go:embed Dockerfile entrypoint.sh meeting/Dockerfile meeting/start.sh meeting/observe.py
 var files embed.FS
 
-// Context supplies only the image recipe and its entrypoint to docker build -.
-func Context() (io.Reader, error) {
+func Context() ([]byte, error) {
+	return archive("", "Dockerfile", "entrypoint.sh")
+}
+
+func MeetingContext() ([]byte, error) {
+	return archive("meeting/", "Dockerfile", "start.sh", "observe.py")
+}
+
+func archive(prefix string, names ...string) ([]byte, error) {
 	var data bytes.Buffer
 	w := tar.NewWriter(&data)
-	for _, name := range []string{"Dockerfile", "entrypoint.sh"} {
-		body, err := files.ReadFile(name)
+	for _, name := range names {
+		body, err := files.ReadFile(prefix + name)
 		if err != nil {
 			return nil, err
 		}
@@ -27,5 +33,8 @@ func Context() (io.Reader, error) {
 			return nil, err
 		}
 	}
-	return &data, w.Close()
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return data.Bytes(), nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +77,12 @@ func (n node) container() (*containerState, error) {
 		return nil, errors.New("container_name_conflict")
 	}
 	s := &containerState{ID: c.ID, ImageID: c.Image, Image: c.Config.Labels[imageRef], State: c.State.Status, Health: "none", Client: "not_installed", Account: "unknown"}
+	if c.Config.Labels["io.interva.client"] == "wemeet" {
+		s.Client = "stopped"
+		if s.State == "running" {
+			s.Client = "starting"
+		}
+	}
 	if c.State.Health != nil && s.State == "running" {
 		s.Health = c.State.Health.Status
 	}
@@ -159,7 +166,7 @@ func (n node) resolveImage(ref string) (string, string, error) {
 			if err != nil {
 				return "", "", errors.New("runtime_context_failed")
 			}
-			if _, err = n.call(n.ctx, archive, "docker", "--host", "unix:///var/run/docker.sock", "build", "--platform", "linux/amd64", "--tag", ref, "-"); err != nil {
+			if _, err = n.call(n.ctx, bytes.NewReader(archive), "docker", "--host", "unix:///var/run/docker.sock", "build", "--platform", "linux/amd64", "--tag", ref, "-"); err != nil {
 				return "", "", errors.New("image_build_failed")
 			}
 		} else if _, err = n.docker("pull", "--platform", "linux/amd64", ref); err != nil {
@@ -176,20 +183,26 @@ func (n node) resolveImage(ref string) (string, string, error) {
 	return ref, img.ID, nil
 }
 
-func (n node) create(image string) (string, error) {
+func (n node) create(o options) (string, error) {
 	vols, err := n.checkVolumes()
 	if err != nil {
 		return "", err
 	}
-	ref, id, err := n.resolveImage(image)
+	ref, id, err := n.resolveImage(o.image)
 	if err != nil {
 		return "", err
+	}
+	if o.meeting {
+		ref, id, err = n.meetingImage(ref, id)
+		if err != nil {
+			return "", err
+		}
 	}
 	if err := n.prepareVolumes(vols); err != nil {
 		return "", err
 	}
 	args := append(tagged([]string{"container", "create"}, "runtime"),
-		"--name", name, "--label", imageRef+"="+ref, "--restart", "unless-stopped",
+		"--name", name, "--hostname", name, "--label", imageRef+"="+ref, "--restart", "unless-stopped",
 		"--shm-size", "512m", "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--user", "10001:10001",
 		"--mount", "type=volume,src="+name+"-profile,dst=/home/meeting",
 		"--mount", "type=volume,src="+name+"-workspace,dst=/workspace", id)
@@ -237,13 +250,16 @@ func (n node) lifecycle(o options) (*containerState, string, error) {
 	case "status":
 		return c, "", nil
 	case "up":
+		if o.meeting && c.ID != "" && c.Client == "not_installed" {
+			return c, "", errors.New("image_mismatch")
+		}
 		if c.ID != "" && o.image != "" && c.Image != o.image {
 			return c, "", errors.New("image_mismatch")
 		}
 		action := "unchanged"
 		id := c.ID
 		if id == "" {
-			id, err = n.create(o.image)
+			id, err = n.create(o)
 			if err != nil {
 				return c, "", err
 			}
