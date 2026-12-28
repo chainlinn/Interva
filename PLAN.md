@@ -2,7 +2,7 @@
 
 **验收目标**　从一台空白 Debian 服务器开始，用 `am` 启动一个隔离的腾讯会议终端。用企业微信完成本人授权。提交一项延迟执行的检查任务，关闭 WebUI 和 SSH 连接，再次连接后能取回结果。
 
-**当前进度为 M2。** 已打通容器内腾讯会议、企业微信授权、中文 OCR 和截图。常驻 Agent 与异步任务属于 M3。支持范围及实际命令见 [README](README.md)。
+**当前进度为 M3。** 容器内 Pi、任务队列、受限工具、CLI 网关配置和只读面板已可用。真实 `tmeet` 账号的授权与持久化验收待本人操作。详见 [README](README.md) 和 [Agent 指南](AGENT.md)。
 
 ## 1. 使用者只需要理解三件事
 
@@ -10,22 +10,24 @@
 - **实例**代表一个独立面试终端。单实例时默认选择 `default`，不要求用户先建集群、填端口或分配显示器编号。
 - **任务**提交后得到 `task_id`，随时可以回来查询。容器内的 Agent 负责执行和保存进度。
 
-### 从启动到任务提交的目标交互
+### 从启动到任务提交的交互
 
 ```sh
 # 默认在当前 Linux 主机运行。使用 --host interview-host 选择远端。
-am up --meeting
+am up --agent
 am login
 am status --json
 am screenshot --output current.png
 
-# 以下为后续里程碑的目标命令
+# 连接支持工具调用的模型服务（在终端隐藏输入密钥）
+am model set --base-url https://gateway.example.org/v1 --model your-model
+am model test
 
 # 提交后即可断开 SSH
-am task submit --after 60s --json '检查腾讯会议是否登录，保存状态和一张截图'
+am task submit --after 60s --require meeting_screenshot --json '检查腾讯会议是否登录，保存状态和一张截图'
 
 # 新的 SSH 会话
-am task get <task_id> --json
+am task get TASK_ID --json
 am ui
 ```
 
@@ -83,11 +85,16 @@ am ui
 
 ### M3 · 容器内 Agent 独立工作
 
-- [ ] 先验证 Pi 或等价的容器内 Agent Runtime。通过限权工具获取状态和截图。任务写入独立工作卷后再返回 `task_id`，重复提交同一请求不得重复执行。
-- [ ] 任务至少区分 `queued`、`running`、`waiting_for_user`、`succeeded` 和 `failed`。重启后能恢复已接收任务或给出明确失败原因。
-- [ ] 在容器内验证官方 `tmeet` CLI 的可用性和独立 OAuth 授权。桌面登录、CLI 授权和实际入会是三个状态。验证无图形密钥环环境下的凭据持久化；未授权时仍能检查会议客户端和截图。
-- [ ] 实测提交 60 秒后的状态检查，随即关闭管理端、断开 SSH。重新连接后取回任务时间、状态及对应截图。需由容器执行，不能用管理机定时器替代。
-- [ ] `am ui` 展示上述状态；关闭 UI、刷新和重复读取均不改变运行状态。CLI 的 `--json` 输出采用稳定字段、明确退出码，不将敏感错误上下文写入日志。
+- [x] 先验证 Pi 或等价的容器内 Agent Runtime。通过限权工具获取状态和截图。任务写入独立工作卷后再返回 `task_id`，重复提交同一请求不得重复执行。
+- [x] 任务至少区分 `queued`、`running`、`waiting_for_user`、`succeeded` 和 `failed`。重启后能恢复已接收任务或给出明确失败原因。
+- [x] 在容器中安装官方 `tmeet` 1.1.5，验证无桌面密钥环时的未登录检测和本地事件查询。无授权的日程请求进入 `waiting_for_user`，不影响桌面状态和截图。
+- [ ] 操作员在交互终端完成真实 `tmeet` OAuth 后，验证授权日程读取与重启后的凭据恢复。桌面登录、CLI 授权和实际入会分别判断。
+- [x] 实测提交 60 秒后的状态检查，随即关闭管理端、断开 SSH。重新连接后取回任务时间、状态及对应截图。需由容器执行，不能用管理机定时器替代。
+- [x] `am ui` 展示上述状态；关闭 UI、刷新和重复读取均不改变运行状态。CLI 的 `--json` 输出采用稳定字段、明确退出码，不将敏感错误上下文写入日志。
+
+**验收记录**　[构建与回归测试](https://github.com/chainlinn/Interva/actions/runs/52265603423) 覆盖 Go CLI、只读面板的访问限制、SQLite 任务恢复、工具校验和合成的网关响应。独立部署验收还使用临时 Qwen3 0.6B 兼容服务，关闭 SSH 与面板后，Pi 实际调用截图工具并返回 `login_required` 和文件名。另一次无模型诊断在容器重建后按时运行，产出状态报告和 1280 × 800 截图。小模型在部分多步任务中达到输出上限，失败任务保留在记录中。该测试不能代替正式网关质量评估。
+
+**交付边界**　生产模型用 `am model set` 配置。Agent 使用受限工具，不具备宿主机 Shell 权限。授权或配置缺失时操作员处理后用 `am task resume` 显式恢复。具体命令和私密数据边界见 [Agent 指南](AGENT.md)。
 
 ### 后续 · 打通真实面试
 

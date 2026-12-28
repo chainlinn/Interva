@@ -2,7 +2,9 @@
 
 [![Linux amd64 CI](https://github.com/chainlinn/Interva/actions/workflows/build.yml/badge.svg)](https://github.com/chainlinn/Interva/actions/workflows/build.yml)
 
-Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。M2 已支持在目标 Docker 主机上构建腾讯会议私有镜像，使用企业微信登录，并在容器内识别状态、截图。任务执行、常驻只读 WebUI 和实际面试见 [PLAN.md](PLAN.md)。
+Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持只读检查、截图与日程查询，尚未自动入会或接入通话音频。
+
+[Agent 使用指南](AGENT.md) · [发布与实施计划](PLAN.md)
 
 ## 最短流程
 
@@ -13,12 +15,25 @@ sha256sum -c SHA256SUMS
 install -m 0755 am-linux-amd64 /usr/local/bin/am
 am doctor --json
 # 空白 Debian 主机首次安装 Docker 时，由 root 显式执行 am host init
-am up --meeting
-am login
+am up --agent
 am status --json
+am login
 ```
 
 `am up` 首次创建 `interva-default` 和两个独立命名卷，等待显示服务健康。重复执行复用实例。已停止时启动原容器。开发版首次运行会用二进制内嵌的 Dockerfile 和入口脚本在目标机构建 `ghcr.io/chainlinn/interva-runtime:dev`，需要访问 Docker Hub 和 Debian 软件源。这个标签仅在目标机生成，不会自动推送。正式版默认拉取匹配版本的 GHCR 镜像。
+
+## 配置模型和运行任务
+
+```sh
+# 交互式隐藏输入密钥。只有明确免认证的服务才使用 --no-key。
+am model set --base-url https://gateway.example.org/v1 --model your-model
+am model test
+am task submit --after 60s --require meeting_status,meeting_screenshot --json '检查登录状态并保存一张截图'
+am task list --json
+am ui
+```
+
+无需配置模型即可运行 `am task check` 做离线诊断。模型、日程授权、去重、取消、恢复、文件导出和面板访问详见 [AGENT.md](AGENT.md)。账号卷与工作卷可能含敏感数据，请勿公开。客户端登录和 `tmeet` 授权独立。
 
 ## 登录与观察
 
@@ -49,7 +64,7 @@ ssh -t -L 127.0.0.1:8814:127.0.0.1:8814 interview-host am login --view
 ```sh
 am doctor --host interview-host --json
 am host init --host interview-host   # 仅在需要安装或启动 Docker 时执行
-am up --meeting --host interview-host --json
+am up --agent --host interview-host --json
 am status --host interview-host --json
 ```
 
@@ -62,7 +77,7 @@ am status --host interview-host --json
 | `am version` | 查看 CLI 版本，无需连接服务器 |
 | `am doctor` | 检查目标、系统架构、根分区和 `/dev/shm` 可用空间、到 GHCR 的 TCP 443 连接以及 Docker 引擎 |
 | `am host init` | 在 systemd 管理的 Debian amd64 上按需安装并启动 Docker，已有可用引擎时不修改系统 |
-| `am up` | 仅启动通用显示环境。`--meeting` 构建并启动本地会议镜像，`--image REF` 指定兼容镜像，二选一 |
+| `am up` | 默认启动通用显示环境。`--meeting` 启动私有会议镜像，`--agent` 追加 Pi 与工具，`--image REF` 可选择已构建的兼容镜像 |
 | `am status` | 只读查询实例。未创建时报告 `absent` |
 | `am stop` | 停止容器并保留数据。显式停止的容器不会随 Docker 自动启动 |
 | `am rm` | 只移除已停止的自有容器，保留两个卷 |
