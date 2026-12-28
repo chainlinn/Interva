@@ -50,14 +50,19 @@ func missingResource(msg string) bool {
 	return false
 }
 
+func targetCommand(ctx context.Context, host string, args ...string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if host == "" {
+		cmd = exec.CommandContext(ctx, args[0], args[1:]...)
+	} else {
+		cmd = exec.CommandContext(ctx, "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=6", "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "--", host, quoteArgs(args))
+	}
+	return cmd
+}
+
 func transport(host string) runner {
 	return func(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
-		var cmd *exec.Cmd
-		if host == "" {
-			cmd = exec.CommandContext(ctx, args[0], args[1:]...)
-		} else {
-			cmd = exec.CommandContext(ctx, "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=6", "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "--", host, quoteArgs(args))
-		}
+		cmd := targetCommand(ctx, host, args...)
 		cmd.Stdin = input
 		cmd.WaitDelay = time.Second
 		var diag bytes.Buffer

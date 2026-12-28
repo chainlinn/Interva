@@ -33,13 +33,14 @@ func tagged(args []string, kind string) []string {
 }
 
 type containerState struct {
-	ID      string `json:"id,omitempty"`
-	State   string `json:"state"`
-	Health  string `json:"health"`
-	Image   string `json:"image,omitempty"`
-	ImageID string `json:"image_id,omitempty"`
-	Client  string `json:"client"`
-	Account string `json:"account"`
+	ID       string `json:"id,omitempty"`
+	State    string `json:"state"`
+	Health   string `json:"health"`
+	Image    string `json:"image,omitempty"`
+	ImageID  string `json:"image_id,omitempty"`
+	Client   string `json:"client"`
+	Account  string `json:"account"`
+	HasAgent bool   `json:"has_agent"`
 }
 
 func absent() *containerState {
@@ -77,6 +78,7 @@ func (n node) container() (*containerState, error) {
 		return nil, errors.New("container_name_conflict")
 	}
 	s := &containerState{ID: c.ID, ImageID: c.Image, Image: c.Config.Labels[imageRef], State: c.State.Status, Health: "none", Client: "not_installed", Account: "unknown"}
+	s.HasAgent = c.Config.Labels["io.interva.agent"] == "pi-v1"
 	if c.Config.Labels["io.interva.client"] == "wemeet" {
 		s.Client = "stopped"
 		if s.State == "running" {
@@ -198,6 +200,12 @@ func (n node) create(o options) (string, error) {
 			return "", err
 		}
 	}
+	if o.agent {
+		ref, id, err = n.agentImage(ref, id)
+		if err != nil {
+			return "", err
+		}
+	}
 	if err := n.prepareVolumes(vols); err != nil {
 		return "", err
 	}
@@ -250,7 +258,7 @@ func (n node) lifecycle(o options) (*containerState, string, error) {
 	case "status":
 		return c, "", nil
 	case "up":
-		if o.meeting && c.ID != "" && c.Client == "not_installed" {
+		if c.ID != "" && ((o.meeting && c.Client == "not_installed") || (o.agent && !c.HasAgent)) {
 			return c, "", errors.New("image_mismatch")
 		}
 		if c.ID != "" && o.image != "" && c.Image != o.image {

@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Runtime } from './server.mjs';
+import { taskFiles } from './tools.mjs';
+
+function fixture(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'interva-')));
+  const start = () => new Runtime(dir, dir);
+  let runtime = start();
+  t.after(() => {
+    runtime.queue.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    dir,
+    runtime,
+    restart() {
+      runtime.queue.db.close();
+      runtime = start();
+      return runtime;
+    },
+  };
+}
+
+test('retry, recovery, deadlines and cancellation survive a fresh process', async (t) => {
+  const f = fixture(t);
+  const q = f.runtime.queue;
+  const spec = { text: 'check', after: 3600, request_id: 'test' };
+  const first = q.submit(spec);
+  assert.equal(q.submit(spec).task_id, first.task_id);
+  assert.throws(() => q.submit({ ...spec, text: 'new' }), /request_id_conflict/);
+  assert.equal(q.claim(), null);
+  const running = q.submit({ text: 'next' });
+  assert.equal(q.claim().id, running.task_id);
+  const again = f.restart();
+  assert.equal(again.queue.get(running.task_id).reason, 'runtime_interrupted');
+  assert.equal(again.queue.get(first.task_id).state, 'queued');
+  await again.dispatch({ op: 'task cancel', id: first.task_id });
+  assert.equal(again.queue.get(first.task_id).state, 'cancelled');
+  assert.equal(again.queue.submit(spec).state, 'cancelled');
+});
+
+test('missing gateway pauses, manual retry is explicit', async (t) => {
+  const { runtime } = fixture(t);
+  const task = await runtime.dispatch({ op: 'task submit', text: 'test' });
+  await runtime.tick();
+  assert.equal(runtime.queue.get(task.task_id).reason, 'model_required');
+  assert.equal((await runtime.dispatch({ op: 'task resume', id: task.task_id })).state, 'queued');
+  await assert.rejects(
+    runtime.dispatch({ op: 'task submit', text: 'hi', require_tools: ['shell'] }),
+    /invalid_tool/,
+  );
+  await assert.rejects(runtime.dispatch({ op: 'shell' }), /unsupported_action/);
+});
+
+test('workspace and gateway isolation', async (t) => {
+  const { dir, runtime } = fixture(t);
+  const { task_id: id } = runtime.queue.submit({ text: 'private prompt' });
+  const files = taskFiles(dir, id);
+  files.write('report.md', 'ok');
+  assert.equal(files.read('report.md').toString(), 'ok');
+  assert.throws(() => files.write('report.md', 'overwrite'), /file_exists/);
+  assert.throws(() => files.read('../state.db'), /invalid_filename/);
+  await assert.rejects(
+    runtime.dispatch({ op: 'model set', base_url: 'http://person:pass@example.org', model: 'bad' }),
+    /invalid_gateway/,
+  );
+  await runtime.dispatch({
+    op: 'model set',
+    base_url: 'http://127.0.0.1:9000/v1',
+    model: 'demo',
+    api_key: 'test-secret',
+  });
+  assert.equal(statSync(runtime.gateway.path).mode & 0o777, 0o600);
+  symlinkSync(runtime.gateway.path, join(dir, 'tasks', id, 'test.json'));
+  assert.throws(() => files.read('test.json'));
+  const safe = JSON.stringify([runtime.gateway.status(), runtime.queue.list(), runtime.queue.logs()]);
+  assert.doesNotMatch(safe, /test-secret|private prompt|127\.0\.0\.1/);
+});
+
+// Exercise Pi's actual tool-call protocol against a loopback transport fixture.
+test('real Pi loop, tool evidence, sanitized events and missing evidence', async (t) => {
+  const { runtime, dir } = fixture(t);
+  let count = 0;
+  const http = createServer(async (req, res) => {
+    const payload = JSON.parse(await new Response(req).text());
+    assert.equal(req.headers.authorization, 'Bearer test-only');
+    assert.equal(req.url, '/v1/chat/completions');
+    const first = ++count === 1;
+    if (first) assert.equal(payload.tool_choice.function.name, 'workspace_write');
+    const delta = first
+      ? {
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: 'testcall',
+              type: 'function',
+              function: {
+                name: 'workspace_write',
+                arguments: JSON.stringify({ name: 'report.md', content: 'verified' }),
+              },
+            },
+          ],
+        }
+      : { role: 'assistant', content: 'done' };
+    const chunk = {
+      id: 'c1',
+      object: 'chat.completion.chunk',
+      model: 'test',
+      created: 123,
+      choices: [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }],
+    };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+  });
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  t.after(() => http.close());
+  runtime.gateway.set({
+    base_url: `http://127.0.0.1:${http.address().port}/v1`,
+    model: 'test',
+    api_key: 'test-only',
+  });
+  const { task_id: id } = await runtime.dispatch({
+    op: 'task submit',
+    text: 'write private report',
+    require_tools: ['workspace_write'],
+  });
+  await runtime.tick();
+  assert.equal(runtime.queue.get(id).state, 'succeeded');
+  assert.equal(taskFiles(dir, id).read('report.md').toString(), 'verified');
+  assert.equal(count, 2);
+  assert.doesNotMatch(JSON.stringify(runtime.queue.logs(id)), /private report|test-only|verified/);
+  const next = runtime.queue.submit({ text: 'report' });
+  await runtime.tick();
+  assert.equal(runtime.queue.get(next.task_id).reason, 'missing_tool_evidence');
+});

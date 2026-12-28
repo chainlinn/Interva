@@ -18,12 +18,22 @@ import (
 
 // Build a private derivative on the Docker host. Only the recipe crosses SSH.
 func (n node) meetingImage(base, baseID string) (string, string, error) {
-	context, err := runtime.MeetingContext()
+	return n.derive(base, baseID, false)
+}
+func (n node) agentImage(base, baseID string) (string, string, error) {
+	return n.derive(base, baseID, true)
+}
+func (n node) derive(base, baseID string, agent bool) (string, string, error) {
+	recipe, kind := runtime.MeetingContext, "meeting"
+	if agent {
+		recipe, kind = runtime.AgentContext, "agent"
+	}
+	context, err := recipe()
 	if err != nil {
 		return "", "", err
 	}
 	digest := sha256.Sum256(append(context, baseID...))
-	ref := fmt.Sprintf("interva-meeting:local-%x", digest[:10])
+	ref := fmt.Sprintf("interva-%s:local-%x", kind, digest[:10])
 	var image struct {
 		ID     string
 		Config struct{ Labels labels }
@@ -35,9 +45,12 @@ func (n node) meetingImage(base, baseID string) (string, string, error) {
 	if !found {
 		_, err = n.call(n.ctx, bytes.NewReader(context), "docker", "--host", "unix:///var/run/docker.sock", "build", "--platform", "linux/amd64", "--build-arg", "BASE="+base, "--tag", ref, "-")
 		if err != nil {
-			return "", "", errors.New("meeting_image_build_failed")
+			return "", "", errors.New(kind + "_image_build_failed")
 		}
 		found, err = n.inspect("image", ref, &image)
+	}
+	if agent && image.Config.Labels["io.interva.agent"] != "pi-v1" {
+		return "", "", errors.New("incompatible_agent_image")
 	}
 	if err != nil || !found || image.ID == "" || image.Config.Labels["io.interva.client"] != "wemeet" || image.Config.Labels["io.interva.runtime"] != "display-v1" {
 		return "", "", errors.New("incompatible_meeting_image")
@@ -71,6 +84,10 @@ func saveScreen(path string, data []byte) error {
 	if _, err = png.Decode(bytes.NewReader(data)); err != nil {
 		return errors.New("invalid_screenshot")
 	}
+	return savePrivate(path, data)
+}
+
+func savePrivate(path string, data []byte) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return errors.New("cannot_create_output")

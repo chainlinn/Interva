@@ -1,0 +1,207 @@
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { chmodSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Queue, Fault, Waiting } from './queue.mjs';
+import { Gateway, runPi } from './agent.mjs';
+import { taskFiles, names, authStatus, schedule, capabilities } from './tools.mjs';
+
+// This runtime owns the queue even if every management connection disappears.
+export class Runtime {
+  constructor(root, home) {
+    this.root = root;
+    this.queue = new Queue(root);
+    this.gateway = new Gateway(home);
+    this.current = null;
+    this.testing = false;
+  }
+
+  async tick() {
+    if (this.current || this.testing) return;
+    const task = this.queue.claim();
+    if (!task) return;
+    const abort = new AbortController();
+    this.current = { id: task.id, abort };
+    const timer = setTimeout(() => abort.abort(), 180000);
+    const event = (type, tool) => this.queue.event(task.id, type, tool);
+    try {
+      const files = taskFiles(this.root, task.id);
+      let result;
+      if (task.kind === 'check') {
+        // Explicit offline diagnostic. Never presented as a model-generated result.
+        const tools = capabilities(files);
+        async function run(name, args = {}) {
+          event('tool_start', name);
+          const output = await tools[name][2](args, abort.signal);
+          event('tool_ok', name);
+          return output;
+        }
+        const status = await run('meeting_status');
+        const clip = await run('meeting_screenshot');
+        result = JSON.stringify({ ...status, screenshot: clip.file });
+        await run('workspace_write', { name: 'report.json', content: result });
+      } else {
+        result = await runPi({
+          gateway: this.gateway,
+          text: task.text,
+          files,
+          event,
+          signal: abort.signal,
+          requireTools: task.require_tools,
+          grounded: task.kind === 'agent',
+        });
+      }
+      if (abort.signal.aborted) throw new Fault('task_timeout');
+      this.queue.finish(task.id, 'succeeded', null, result);
+    } catch (e) {
+      const reason = abort.signal.aborted
+        ? 'task_timeout'
+        : e instanceof Fault
+          ? e.message
+          : 'execution_failed';
+      this.queue.finish(task.id, e instanceof Waiting ? 'waiting_for_user' : 'failed', reason);
+    } finally {
+      clearTimeout(timer);
+      this.current = null;
+    }
+  }
+
+  async dispatch(p) {
+    const q = this.queue;
+    if (!p || typeof p !== 'object') throw new Fault('invalid_request');
+    switch (p.op) {
+      case 'ping':
+        return { ready: true };
+      case 'status':
+        return {
+          state: this.current ? 'running' : 'idle',
+          current_task: this.current?.id || '',
+          ...this.gateway.status(),
+          tmeet: await authStatus(),
+          tasks: q.list(8),
+          events: q.logs(),
+        };
+      case 'tools':
+        return { tools: names };
+      case 'model status':
+        return { ...this.gateway.status(), endpoint: this.gateway.config ? new URL(this.gateway.config.base_url).origin : '', has_key: !!this.gateway.config?.api_key };
+      case 'model set':
+      case 'model clear':
+        if (this.current || this.testing) throw new Fault('agent_busy');
+        if (p.op === 'model set') this.gateway.set(p);
+        else this.gateway.clear();
+        return this.gateway.status();
+      case 'model test':
+        if (this.current || this.testing) throw new Fault('agent_busy');
+        this.testing = true;
+        try {
+          await runPi({
+            gateway: this.gateway,
+            text: 'Reply OK',
+            check: true,
+            signal: AbortSignal.timeout(30000),
+          });
+          return this.gateway.status();
+        } finally {
+          this.testing = false;
+        }
+      case 'ask':
+        return q.submit({ ...p, kind: 'ask' });
+      case 'task submit':
+        if (
+          p.require_tools !== undefined &&
+          (!Array.isArray(p.require_tools) ||
+            p.require_tools.length > 6 ||
+            p.require_tools.some((name) => !names.includes(name)))
+        )
+          throw new Fault('invalid_tool');
+        return q.submit({ ...p, kind: 'agent' });
+      case 'task check':
+        return q.submit({ ...p, kind: 'check', text: 'offline_health_check' });
+      case 'task get': {
+        const task = q.get(p.id);
+        let artifacts = [];
+        try {
+          artifacts = readdirSync(join(this.root, 'tasks', task.id)).filter((f) =>
+            /^[a-zA-Z0-9_-]{1,64}\.(md|txt|json|png)$/.test(f),
+          );
+        } catch {}
+        return { ...task, artifacts };
+      }
+      case 'task list':
+        return { tasks: q.list() };
+      case 'task logs':
+        return { events: q.logs(p.id) };
+      case 'task resume':
+        return q.resume(p.id);
+      case 'task cancel': {
+        const task = q.finish(p.id, 'cancelled', 'cancelled_by_user');
+        if (this.current?.id === p.id) this.current.abort.abort();
+        return task;
+      }
+      case 'task file': {
+        const id = q.get(p.id).id;
+        try {
+          const body = taskFiles(this.root, id).read(p.file, true);
+          return { content: body.toString('base64') };
+        } catch {
+          throw new Fault('artifact_unavailable');
+        }
+      }
+      case 'tmeet status':
+        return { tmeet: await authStatus() };
+      case 'tmeet list':
+        return { meetings: await schedule() };
+      case 'tmeet get':
+        return { meetings: await schedule(p.id) };
+      default:
+        throw new Fault('unsupported_action');
+    }
+  }
+}
+
+function main() {
+  process.umask(0o077);
+  const runtime = new Runtime('/workspace', '/home/meeting');
+  const socket = '/tmp/interva/agent.sock';
+  rmSync(socket, { force: true });
+  const server = createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    try {
+      if (req.url !== '/rpc' || req.method !== 'POST') throw new Fault('invalid_request');
+      let buf = '';
+      req.setEncoding('utf8');
+      for await (const chunk of req) {
+        buf += chunk;
+        if (buf.length > 65536) throw new Fault('request_too_large');
+      }
+      const result = await runtime.dispatch(JSON.parse(buf));
+      res.end(JSON.stringify({ ok: true, data: result }));
+    } catch (e) {
+      res.end(JSON.stringify({ ok: false, error: e instanceof Fault ? e.message : 'request_failed' }));
+    }
+  });
+  server.listen(socket, () => chmodSync(socket, 0o600));
+  const desktop = spawn('/usr/local/bin/interva-meeting', [], { stdio: 'ignore' });
+  const timer = setInterval(() => runtime.tick().catch(() => shutdown(1)), 500);
+  let exiting = false;
+  function shutdown(code) {
+    if (exiting) return;
+    exiting = true;
+    clearInterval(timer);
+    if (runtime.current) {
+      runtime.queue.finish(runtime.current.id, 'failed', 'runtime_interrupted');
+      runtime.current.abort.abort();
+    }
+    server.close();
+    desktop.kill('SIGTERM');
+    runtime.queue.db.close();
+    process.exit(code);
+  }
+  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => shutdown(0));
+  desktop.once('exit', () => shutdown(1));
+  desktop.once('error', () => shutdown(1));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

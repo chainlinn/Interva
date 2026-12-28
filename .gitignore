@@ -14,4 +14,8 @@
 *.png
 *.sqlite*
 *.log
+node_modules/
+*.gguf
+*.sock
+**/gateway.json
 .DS_Store

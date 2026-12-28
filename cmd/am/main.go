@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -20,7 +21,17 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   version                 Print CLI version
   doctor                  Check host, disk, shared memory, registry and Docker
   host init               Install/start Docker on Debian (root only)
-  up [--image REF | --meeting]  Start a display or a private Tencent Meeting instance
+  up [--image REF | --meeting | --agent]  Start display, meeting, or autonomous meeting runtime
+  model set --base-url URL --model NAME [--key-stdin | --no-key]
+  model status | test | clear     Manage the OpenAI-compatible gateway
+  ask TEXT                       Run a prompt and wait for the result
+  task submit TEXT [--after 60s | --at RFC3339] [--request-id ID] [--require tool1,tool2]
+  task check [--after 60s]       Offline screen diagnostic, without an LLM
+  task list | get ID | logs ID | cancel ID | resume ID
+  task file ID --file NAME --output PATH
+  tools | logs                   List tools or recent activity
+  tmeet login | status | list | get MEETING_ID
+  ui                             Read-only dashboard on 127.0.0.1:8815
   login [--view]          Start WeCom sign-in (terminal or short-lived loopback QR view)
   screenshot --output FILE  Save a new private PNG on the machine running am
   status                  Inspect the default instance
@@ -34,6 +45,7 @@ var validHost = regexp.MustCompile(`^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9][
 var validImage = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*(:[0-9]+)?/)*[a-z0-9][a-z0-9._-]*(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$`)
 
 type options struct {
+	agentOptions
 	command, host, image, confirm, output string
 	meeting, view                         bool
 	json                                  bool
@@ -42,8 +54,12 @@ type options struct {
 func parse(args []string) (options, error) {
 	o := options{command: args[0]}
 	args = args[1:]
-	if o.command == "host" && len(args) > 0 && args[0] == "init" {
-		o.command, args = "host init", args[1:]
+	switch o.command {
+	case "host", "model", "task", "tmeet":
+		if len(args) == 0 {
+			return o, fmt.Errorf("missing_subcommand")
+		}
+		o.command, args = o.command+" "+args[0], args[1:]
 	}
 	fs := flag.NewFlagSet("am", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -58,15 +74,33 @@ func parse(args []string) (options, error) {
 	case "screenshot":
 		fs.StringVar(&o.output, "output", "", "")
 	case "up":
+		fs.BoolVar(&o.agent, "agent", false, "")
 		fs.BoolVar(&o.meeting, "meeting", false, "")
 		fs.StringVar(&o.image, "image", "", "")
 	case "purge":
 		fs.StringVar(&o.confirm, "confirm", "", "")
+	case "ui":
 	default:
-		return o, fmt.Errorf("unknown_command")
+		if !o.defineAgentFlags(fs) {
+			return o, fmt.Errorf("unknown_command")
+		}
 	}
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+	if o.positional && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		o.value, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
 		return o, fmt.Errorf("invalid_arguments")
+	}
+	if o.positional && o.value == "" && fs.NArg() == 1 {
+		o.value = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		return o, fmt.Errorf("invalid_arguments")
+	}
+	if err := o.validateAgentFlags(); err != nil {
+		return o, err
+	}
+	if o.agent {
+		o.meeting = true
 	}
 	explicitHost := false
 	fs.Visit(func(f *flag.Flag) {
@@ -93,6 +127,8 @@ func parse(args []string) (options, error) {
 }
 
 type result struct {
+	Agent     *agentStatus    `json:"agent,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
 	OK        bool            `json:"ok"`
 	Version   string          `json:"version"`
 	Target    string          `json:"target,omitempty"`
@@ -135,6 +171,21 @@ func execute(ctx context.Context, o options, call runner) (r result, err error) 
 		return r, nil
 	}
 	r.Instance = instance
+	if o.rpc {
+		r.Container, err = n.container()
+		if err != nil {
+			return r, err
+		}
+		if !r.Container.HasAgent || r.Container.State != "running" {
+			return r, fmt.Errorf("agent_not_running")
+		}
+		// A task RPC does not sample the desktop, so don't report a stale login state.
+		if r.Container.Client == "starting" {
+			r.Container.Client = "unknown"
+		}
+		r.Data, err = n.agentCommand(o, r.Container.ID)
+		return r, err
+	}
 	if o.command == "login" || o.command == "screenshot" {
 		r.Container, r.Action, err = n.session(o)
 		return r, err
@@ -142,6 +193,9 @@ func execute(ctx context.Context, o options, call runner) (r result, err error) 
 	r.Container, r.Action, err = n.lifecycle(o)
 	if err == nil && (o.command == "status" || o.command == "up") && r.Container.Client == "starting" && r.Container.Health == "healthy" {
 		err = n.observe(r.Container, "status")
+	}
+	if err == nil && (o.command == "status" || o.command == "up") && r.Container.HasAgent && r.Container.State == "running" {
+		r.Agent, err = n.agentStatus(r.Container.ID)
 	}
 	return r, err
 }
@@ -162,7 +216,13 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 			}
 		}
 	} else {
-		timeout := 30 * time.Second
+		timeout := 45 * time.Second
+		if o.command == "ui" {
+			return serveDashboard(ctx, o, stderr)
+		}
+		if o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
+			timeout = 6 * time.Minute
+		}
 		if o.command == "login" && !o.json {
 			timeout = 5 * time.Minute
 		}
@@ -204,6 +264,20 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		}
 		if r.Container != nil {
 			fmt.Fprintf(out, "%s %s health=%s client=%s account=%s image=%s\n", r.Instance, r.Container.State, r.Container.Health, r.Container.Client, r.Container.Account, r.Container.Image)
+		}
+		if r.Agent != nil {
+			fmt.Fprintf(out, "agent=%s model=%s gateway=%s tmeet=%s\n", r.Agent.State, r.Agent.Model, r.Agent.ModelState, r.Agent.Tmeet)
+		}
+		if len(r.Data) > 0 {
+			if o.command == "ask" && err == nil {
+				var answer struct{ Result string }
+				if json.Unmarshal(r.Data, &answer) != nil {
+					return 1
+				}
+				fmt.Fprintln(out, answer.Result)
+			} else {
+				fmt.Fprintln(out, string(r.Data))
+			}
 		}
 		if r.Action != "" {
 			fmt.Fprintln(out, r.Action)

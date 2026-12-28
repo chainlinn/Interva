@@ -46,3 +46,10 @@ docker run --rm --user 0 --entrypoint /bin/sh \
     apt-get install -qq --no-install-recommends python3-pil python3-zxing-cpp tesseract-ocr tesseract-ocr-chi-sim
     python3 -B /tests/test_observe.py
 '
+
+# Exercise Pi with a local synthetic provider. No vendor desktop or account in CI.
+agent_test="interva-agent-test:$version"
+docker build --target deps --build-arg BASE="$image" --tag "$agent_test" runtime/agent
+docker run --rm --network none --user node --cap-drop ALL --security-opt=no-new-privileges \
+    --mount "type=bind,src=$PWD/runtime/agent,dst=/opt/interva/tests,readonly" \
+    "$agent_test" node --test /opt/interva/tests/runtime.test.mjs

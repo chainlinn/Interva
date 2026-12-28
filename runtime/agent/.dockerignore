@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!AGENTS.md
+!agent.mjs
+!tools.mjs
+!queue.mjs
+!ctl.mjs
+!ctl.sh
+!capture.py
+!server.mjs
