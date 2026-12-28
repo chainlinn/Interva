@@ -229,6 +229,7 @@ export class Conversation {
   async turn(call, signal) {
     try {
       while (!signal.aborted) {
+        if (call.phase === 'paused') call.reason = '';
         call.phase = 'listening';
         let heard;
         try {

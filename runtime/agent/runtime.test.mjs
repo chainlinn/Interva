@@ -257,9 +257,12 @@ test('one loop, two conversation turns, silent timeout, pause, resume, then leav
   });
   await Promise.all([c.dialog.start(), c.dialog.start()]);
   assert.equal(c.dialog.status().phase, 'paused');
+  assert.equal(c.dialog.status().reason, 'mic_muted');
   assert.equal(c.reads, 0);
-  c.heard.push('private one', 'private two');
   c.media.reason = '';
+  await until(() => c.dialog.status().phase === 'listening');
+  assert.equal(c.dialog.status().reason, '');
+  c.heard.push('private one', 'private two');
   await until(() => c.dialog.status().turns === 2);
   assert.deepEqual(lengths, [1, 3]);
   assert.equal(c.reads, 4);
