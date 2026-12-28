@@ -1,0 +1,17 @@
+/am
+/dist/
+/.cache/
+/.local/
+/workspace/
+/profiles/
+/credentials/
+/.tmeet/
+/.env
+/.env.*
+*.pem
+*.key
+*.deb
+*.png
+*.sqlite*
+*.log
+.DS_Store

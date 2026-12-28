@@ -1,0 +1,78 @@
+name: Interva
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Linux amd64 / CLI and display runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test CLI, build container and check virtual screen
+        run: |
+          version=dev
+          if [[ $GITHUB_REF_TYPE == tag ]]; then version=$GITHUB_REF_NAME; fi
+          bash ci/verify.sh "$version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: am-linux-amd64
+          path: |
+            dist/am-linux-amd64
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+      - name: Export the tested image
+        if: github.ref_type == 'tag'
+        run: docker save "interva-runtime:$GITHUB_REF_NAME" -o dist/runtime.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: runtime
+          path: dist/runtime.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish versioned artifacts
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish tested image to GHCR and CLI to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          version=$GITHUB_REF_NAME
+          sha256sum -c SHA256SUMS
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/interva-runtime"
+          docker load -i runtime.tar
+          docker tag "interva-runtime:$version" "$image:$version"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$version"
+          docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$image:$version" | grep -F "$image@sha256:" > image.txt
+          gh release create "$version" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "Interva $version" am-linux-amd64 SHA256SUMS image.txt

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:-dev}
+[[ $version == dev || $version =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 2
+[[ -z $(gofmt -l cmd) ]] || { echo 'Run gofmt on cmd' >&2; exit 1; }
+go vet ./...
+go test ./...
+mkdir -p dist
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath \
+    -ldflags "-s -w -X main.version=$version" -o dist/am-linux-amd64 ./cmd/am
+./dist/am-linux-amd64 version --json | jq -e --arg v "$version" '.ok and .version == $v'
+./dist/am-linux-amd64 doctor --json | jq -e '.ok and .docker.os == "linux" and .docker.arch == "amd64"'
+(cd dist && sha256sum am-linux-amd64 > SHA256SUMS)
+
+image="interva-runtime:$version"
+docker build --platform linux/amd64 --tag "$image" \
+    --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-chainlinn/Interva}" \
+    --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+    --label "org.opencontainers.image.version=$version" runtime
+cid=$(docker run -d --network none --shm-size 512m --security-opt=no-new-privileges --cap-drop ALL "$image")
+cleanup() {
+    if [[ $? != 0 ]]; then docker logs "$cid" >&2 || true; fi
+    docker rm -f "$cid" >/dev/null
+}
+trap cleanup EXIT
+for i in {1..30}; do
+    state=$(docker inspect -f '{{.State.Health.Status}}' "$cid")
+    [[ $state != healthy ]] || break
+    [[ $state == starting ]] || exit 1
+    sleep 1
+done
+[[ $state == healthy ]]
+[[ $(docker exec "$cid" id -u) == 10001 ]]
+docker exec "$cid" sh -c 'scrot --format png - | cat' | python3 -c '
+import struct, sys
+png = sys.stdin.buffer.read()
+assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (1280, 800)
+print("Virtual screen OK (1280x800)")'
