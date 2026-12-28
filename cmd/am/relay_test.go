@@ -101,6 +101,21 @@ func TestRelayBoundary(t *testing.T) {
 	}
 }
 
+func TestRelayComputeTimeIsNotAudio(t *testing.T) {
+	wave := make([]byte, 64)
+	copy(wave, "RIFF")
+	binary.LittleEndian.PutUint32(wave[4:], uint32(len(wave)-8))
+	copy(wave[8:], "WAVE")
+	frame := append([]byte("IVT1"), 0, 0, 4, 210)
+	frame = append(frame, wave...)
+	h := voiceHandler(func(context.Context, speechRequest) ([]byte, error) { return frame, nil })
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/speak", strings.NewReader(`{"text":"example"}`)))
+	if w.Code != 200 || w.Header().Get("X-Interva-Compute-Ms") != "1234" || !bytes.Equal(w.Body.Bytes(), wave) {
+		t.Fatal(w.Code, w.Header(), w.Body.Len())
+	}
+}
+
 func TestRelayAllowsOneSuccessor(t *testing.T) {
 	started := make(chan struct{}, 3)
 	release := make(chan struct{})

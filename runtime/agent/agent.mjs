@@ -112,21 +112,8 @@ export class Gateway {
   }
 }
 
-export async function runPi({
-  gateway,
-  text,
-  files,
-  event = () => {},
-  signal,
-  check = false,
-  requireTools = [],
-  grounded = false,
-  audio = false,
-  preferences = {},
-}) {
-  const config = gateway.config;
-  if (!config) throw new Waiting('model_required');
-  const model = {
+export function chatModel(config, preferences) {
+  return {
     id: config.model,
     name: config.model,
     provider: 'interva',
@@ -144,6 +131,23 @@ export async function runPi({
       maxTokensField: 'max_tokens',
     },
   };
+}
+
+export async function runPi({
+  gateway,
+  text,
+  files,
+  event = () => {},
+  signal,
+  check = false,
+  requireTools = [],
+  grounded = false,
+  audio = false,
+  preferences = {},
+}) {
+  const config = gateway.config;
+  if (!config) throw new Waiting('model_required');
+  const model = chatModel(config, preferences);
   const allowed = check ? {} : capabilities(files);
   if (audio && !check) {
     if (!voiceEnabled) throw new Waiting('voice_not_enabled');

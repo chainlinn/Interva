@@ -836,6 +836,10 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
         </div>
 
         <div class="row-between">
+          <label class="row" for="join-voice"><input type="checkbox" id="join-voice">入会后自动解除虚拟静音并开启听答</label>
+        </div>
+        <div class="hint">默认静音入会，解除虚拟静音后开始听答。听答会将发言转写发送给配置的模型，并把回答送入会议。仅在参会者知情同意的会议中使用。</div>
+        <div class="row-between">
           <span id="join-task-out" class="hint"></span>
           <button id="btn-join-submit" class="btn btn-primary" type="button">提交入会任务</button>
         </div>
@@ -937,6 +941,15 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
       </div>
 
       <div class="stack">
+        <div class="param-box">
+          <div class="row-between"><div class="label">连续听答</div><span id="talk-state" class="pill off" role="status">正在检查</span></div>
+          <div id="talk-timing" class="hint" hidden></div>
+          <div class="hint" id="talk-hint">仅在当前会议生效。开启后会解除虚拟麦克风静音，根据发言自动回答。</div>
+          <div class="row">
+            <button id="btn-talk-start" class="btn btn-sm btn-primary" type="button">开启听答</button>
+            <button id="btn-talk-stop" class="btn btn-sm" type="button">停止听答</button>
+          </div>
+        </div>
         <div class="grid-2">
           <div class="param-box">
             <div class="label">虚拟麦克风</div>
@@ -1072,6 +1085,9 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
   const ERR_MAP = {
     unauthorized: '未授权或访问令牌无效，请刷新页面后重试',
     invalid_token: '访问令牌无效，请重新打开页面',
+    meeting_not_confirmed: '请先确认已进入会议，且会中工具栏在前台可见。',
+    meeting_audio_unavailable: '尚未连上腾讯会议的电脑音频。',
+    dialog_active: '请先停止连续听答，再执行此操作。',
     forbidden: '当前请求被拒绝，请检查权限或令牌',
     invalid_json: '请求数据格式错误',
     invalid_request: '请求参数不合法',
@@ -1496,6 +1512,7 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
       try { $('preview-audio').pause(); } catch (_) {}
     }
     state.tab = name;
+    if (name === 'meeting') refreshTalk();
     TAB_ORDER.forEach(t => {
       const btn = $('tab-' + t);
       const panel = $('panel-' + t);
@@ -2482,7 +2499,7 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
     const sched = buildScheduleFields(state.joinSched, 'join-after', 'join-at');
     if (sched.error) return setBanner('join-feedback', 'join-feedback-msg', 'err', sched.error);
 
-    const payload = { code: code.replace(/[\s-]/g,''), ...sched.fields };
+    const payload = { code: code.replace(/[\s-]/g,''), audio: $('join-voice').checked, ...sched.fields };
     const reqId = $('join-req-id').value.trim();
     if (reqId) payload.request_id = reqId;
 
@@ -2570,12 +2587,56 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
     }
   });
 
+  const talkLabels = {off:'未开启', paused:'已暂停', listening:'听取中', thinking:'思考中', speaking:'回答中', retrying:'正在重试'};
+  const talkHints = {mic_muted:'已静音。解除虚拟静音后恢复听答。',client_muted:'腾讯会议没有打开麦克风，请先在客户端解除静音。',speaker_muted:'会议扬声器已静音。',model_required:'请先配置模型网关。',meeting_ended:'本场会议音频已断开，听答已停止。',audio_probe_failed:'无法检查会议音频，已安全停止。'};
+  let talkBusy = false;
+  let talkSeq = 0;
+  const refreshTalk = async () => {
+    if (talkBusy || !state.loaded || !state.voiceEnabled || document.hidden || state.tab !== 'meeting') return;
+    const seq = ++talkSeq;
+    try {
+      const t = await apiPost('/api/talk-status', {});
+      if (seq !== talkSeq) return;
+      $('talk-state').textContent = (talkLabels[t.phase] || '未知') + ' · 已回答 ' + t.turns + ' 次';
+      $('talk-state').className = 'pill ' + (t.enabled ? t.reason ? 'warn' : 'ok' : 'off');
+      $('talk-hint').textContent = talkHints[t.reason] || (t.enabled ? (t.reason || '当前会议持续听答中。静音暂停，离会自动停止。') : '仅对当前会议生效。开启后会解除虚拟静音，将转写发送给模型并向会议发声。');
+      const m = t.timing;
+      $('talk-timing').hidden = !m;
+      if (m) {
+        const sec = ms => (ms / 1000).toFixed(2) + ' 秒';
+        const parts = [m.interrupted ? '上一轮已打断' : '上一轮', '识别 ' + m.decode_ms + ' 毫秒'];
+        if (m.first_token_ms != null) parts.push('模型首字 ' + sec(m.first_token_ms));
+        if (m.first_tts_ms != null) parts.push('首段合成与传输 ' + sec(m.first_tts_ms));
+        if (m.first_pcm_ms != null) parts.push('识别后至开始送音 ' + sec(m.first_pcm_ms));
+        $('talk-timing').textContent = parts.join(' · ');
+      }
+      $('btn-talk-start').disabled = t.enabled && t.phase !== 'paused';
+      $('btn-talk-stop').disabled = !t.enabled;
+      $('btn-listen').disabled = $('btn-speak').disabled = t.enabled && t.phase !== 'paused';
+    } catch { if (seq===talkSeq) $('talk-state').textContent = '状态不可用'; }
+  };
+  const setTalk = async action => {
+    if (talkBusy) return;
+    talkBusy = true; ++talkSeq;
+    const button = $('btn-talk-' + action);
+    setBtnLoading(button,true,'处理中…');
+    try {
+      await apiPost('/api/talk-' + action, {});
+      setBanner('ctrl-feedback','ctrl-feedback-msg','ok',action === 'start' ? '已开启本场会议听答。' : '已停止听答。');
+    } catch (e) { setBanner('ctrl-feedback','ctrl-feedback-msg','err',e.message); }
+    finally { talkBusy=false; setBtnLoading(button,false); refreshTalk(); }
+  };
+  $('btn-talk-start').addEventListener('click',()=>setTalk('start'));
+  $('btn-talk-stop').addEventListener('click',()=>setTalk('stop'));
+  setInterval(refreshTalk,3000);
+
   // Virtual Mic
   const setMic = async (muted, btn) => {
     setBanner('ctrl-feedback', 'ctrl-feedback-msg', 'err', '');
     setBtnLoading(btn, true, '执行中…');
     try {
       await apiPost('/api/mic', { muted });
+      refreshTalk();
       setBanner('ctrl-feedback', 'ctrl-feedback-msg', 'ok', muted ? '已静音虚拟麦克风（不影响本机物理麦克风）。' : '已解除虚拟麦克风静音。');
       toast(muted ? '虚拟麦克风已静音' : '虚拟麦克风已解除静音', 'ok');
     } catch (e) {
@@ -2727,7 +2788,7 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
       state.optionalVoice = d && Array.isArray(d.optional_voice) ? d.optional_voice : [];
       state.voiceEnabled = !(d && d.voice_enabled === false);
       state.loaded = true;
-      for (const id of ['btn-preview','btn-voice-save','btn-audio-test','btn-speak','btn-listen','btn-interrupt','btn-mic-mute','btn-mic-unmute','btn-join-submit','btn-rec-start']) $(id).disabled = !state.voiceEnabled;
+      for (const id of ['btn-preview','btn-voice-save','btn-audio-test','btn-speak','btn-listen','btn-interrupt','btn-mic-mute','btn-mic-unmute','btn-join-submit','btn-rec-start','btn-talk-start','btn-talk-stop','join-voice']) $(id).disabled = !state.voiceEnabled;
 
       $('listen-timeout').value = String(v.listen_timeout);
       $('load-ts').textContent = '已读取 ' + fmtTime();
@@ -2738,6 +2799,7 @@ details.card[open] > summary .chev{transform:rotate(180deg)}
       renderTaskTools();
       updateJoinSchedUI();
       updateTaskUI();
+      if (state.tab === 'meeting') refreshTalk();
       if (manual) toast('配置已刷新', 'ok');
     } catch (e) {
       setBanner('global-alert', 'global-alert-msg', 'err', '加载配置失败：' + e.message);

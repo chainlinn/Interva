@@ -15,7 +15,7 @@ func TestJoinFlags(t *testing.T) {
 			t.Fatalf("%s: %+v %v", code, o, err)
 		}
 	}
-	for _, args := range [][]string{{"join"}, {"join", "123"}, {"join", "123456789000"}, {"join", "wemeet://page/inmeeting?meeting_code=123456789"}, {"join", "123456789&x=1"}, {"join", "１２３４５６７８９"}, {"join", "123456789", "--voice"}, {"join", "123456789", "--after", "-1s"}, {"join", "123456789", "--at", "bad"}, {"meeting", "create"}, {"mic", "on"}} {
+	for _, args := range [][]string{{"join"}, {"join", "123"}, {"join", "123456789000"}, {"join", "wemeet://page/inmeeting?meeting_code=123456789"}, {"join", "123456789&x=1"}, {"join", "１２３４５６７８９"}, {"join", "123456789", "--speak"}, {"join", "123456789", "--after", "-1s"}, {"join", "123456789", "--at", "bad"}, {"meeting", "create"}, {"mic", "on"}} {
 		if _, err := parse(args); err == nil {
 			t.Fatalf("accepted %q", args)
 		}
@@ -23,6 +23,19 @@ func TestJoinFlags(t *testing.T) {
 	for _, args := range [][]string{{"meeting", "status"}, {"mic", "mute"}, {"mic", "unmute"}} {
 		if o, err := parse(args); err != nil || !o.rpc {
 			t.Fatal(args, err)
+		}
+	}
+}
+
+func TestTalkFlags(t *testing.T) {
+	o, err := parse([]string{"join", "123456789", "--voice"})
+	if err != nil || !o.audio || !o.rpc {
+		t.Fatal(o, err)
+	}
+	for _, op := range []string{"start", "stop", "status"} {
+		o, err = parse([]string{"talk", op})
+		if err != nil || !o.rpc || !isVoiceCommand(o.command) {
+			t.Fatal(o, err)
 		}
 	}
 }

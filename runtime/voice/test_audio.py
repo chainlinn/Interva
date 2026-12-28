@@ -123,6 +123,58 @@ class AudioTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(worker.capture)
         self.assertIsNone(worker.listener)
 
+    def test_trim_only_the_quiet_edges(self):
+        loud = b"\x00\x20" * 4800
+        silence = bytes(48000)
+        clip = loud + silence + loud
+        self.assertEqual(
+            audio.trim_padding(silence + clip + silence), bytes(75 * 96) + clip + bytes(125 * 96)
+        )
+        self.assertEqual(audio.trim_padding(silence), silence)
+
+    async def test_stream_prefetches_during_playback_and_uses_one_player(self):
+        worker = audio.Audio(Mock())
+        loop = asyncio.get_running_loop()
+        second_started = asyncio.Event()
+        player = Mock(returncode=None)
+        player.wait = AsyncMock(return_value=0)
+        player.stdin.drain = AsyncMock(side_effect=second_started.wait)
+        worker.open_player = AsyncMock(return_value=player)
+        queue = asyncio.Queue()
+        for chunk in ("first", "second", None):
+            queue.put_nowait(chunk)
+
+        def synth(text, style, prefs, timing):
+            if text == "second":
+                loop.call_soon_threadsafe(second_started.set)
+            timing["compute_ms"] = 10
+            return text.encode().ljust(6, b" ")
+
+        with (
+            patch.object(audio, "tts", side_effect=synth),
+            patch.object(audio, "pcm", side_effect=lambda data, voice: data),
+        ):
+            result = await asyncio.wait_for(worker.play(queue, ""), 2)
+        self.assertTrue(result["played"])
+        self.assertEqual(result["timing"]["parts"], 2)
+        self.assertEqual(result["timing"]["first_compute_ms"], 10)
+        worker.open_player.assert_awaited_once()
+        self.assertEqual([c.args[0] for c in player.stdin.write.call_args_list], [b"first ", b"second"])
+
+    async def test_stream_validates_total_and_handles_disconnect(self):
+        worker = audio.Audio(Mock())
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"text":"one"}\n{"end":true}\n')
+        reader.feed_eof()
+        q = asyncio.Queue()
+        await worker.feed(reader, q)
+        self.assertEqual(q.get_nowait(), "one")
+        self.assertIsNone(q.get_nowait())
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"text":"' + b"x" * 240 + b'"}\n{"text":"y"}\n')
+        with self.assertRaisesRegex(audio.AudioError, "invalid_speech"):
+            await worker.feed(reader, q)
+
     async def test_barge_in_is_consumed_once_and_expires(self):
         worker = audio.Audio(Mock())
         worker.barge = True

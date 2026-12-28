@@ -253,7 +253,15 @@ h1{margin:0;font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.1
     }
     const [tmLbl, tmTone] = mapOf(M.tmeet, a.tmeet), [asLbl, asTone] = mapOf(M.aState, a.state), [msLbl, msTone] = mapOf(M.model, a.model_state);
     card('cli', tmLbl, tmTone, tmLbl, '腾讯会议 CLI');
-    card('agent', asLbl, asTone, asLbl, a.current_task ? '当前任务：' + a.current_task : '当前无活动任务');
+    const talk = a.dialog;
+    const phases = { listening: '听取中', thinking: '思考中', speaking: '回答中', paused: '已暂停', retrying: '正在重试' };
+    const reasons = {mic_muted:'虚拟麦克风已静音',client_muted:'请在腾讯会议中解除静音',speaker_muted:'会议扬声器已静音',model_required:'需要配置模型'};
+    if (talk?.enabled) {
+      card('meet', '会中', 'ok', '已接入会议音频', '离会后自动停止听答');
+      card('agent', '连续听答', talk.reason ? 'warn' : 'info', phases[talk.phase] || '准备中', reasons[talk.reason] || talk.reason || ('已回答 ' + talk.turns + ' 次'));
+    } else {
+      card('agent', asLbl, asTone, asLbl, a.current_task ? '当前任务：' + a.current_task : '当前无活动任务');
+    }
     card('gw', msLbl, msTone, a.model || '未指定模型', '模型网关：' + msLbl);
     renderVoice(a.voice);
     renderTasks(a.tasks); renderEvents(a.events);

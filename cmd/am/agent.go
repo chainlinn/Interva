@@ -30,7 +30,7 @@ type agentOptions struct {
 
 func isVoiceCommand(cmd string) bool {
 	switch cmd {
-	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test", "audio config", "audio set", "audio preview", "join", "mic mute", "mic unmute":
+	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test", "audio config", "audio set", "audio preview", "join", "mic mute", "mic unmute", "talk start", "talk status", "talk stop":
 		return true
 	}
 	return false
@@ -38,7 +38,7 @@ func isVoiceCommand(cmd string) bool {
 
 func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 	o.rpc = true
-	if o.command == "ask" || o.command == "task submit" {
+	if o.command == "ask" || o.command == "task submit" || o.command == "join" {
 		fs.BoolVar(&o.audio, "voice", false, "")
 	}
 	switch o.command {
@@ -54,7 +54,7 @@ func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 		fs.StringVar(&o.style, "style", "", "")
 	case "listen":
 		fs.DurationVar(&o.listenTimeout, "timeout", 0, "")
-	case "interrupt", "audio status", "audio test", "meeting status", "mic mute", "mic unmute":
+	case "interrupt", "audio status", "audio test", "meeting status", "mic mute", "mic unmute", "talk start", "talk status", "talk stop":
 	case "transcribe":
 		fs.StringVar(&o.input, "input", "", "")
 	case "task submit", "task check", "join":
@@ -142,7 +142,32 @@ type voiceStatus struct {
 	Relay      bool   `json:"tts_relay"`
 }
 
+// Only numeric timing metadata is exported to the dashboard, never the response text.
+type turnTiming struct {
+	VADTailMS      int  `json:"vad_tail_ms"`
+	DecodeMS       int  `json:"decode_ms"`
+	FirstTokenMS   int  `json:"first_token_ms,omitempty"`
+	FirstPhraseMS  int  `json:"first_phrase_ms,omitempty"`
+	ModelMS        int  `json:"model_ms,omitempty"`
+	FirstTTSMS     int  `json:"first_tts_ms,omitempty"`
+	FirstComputeMS int  `json:"first_compute_ms,omitempty"`
+	FirstPCMMS     int  `json:"first_pcm_ms,omitempty"`
+	Parts          int  `json:"parts"`
+	TTSMS          int  `json:"tts_ms"`
+	AudioMS        int  `json:"audio_ms"`
+	ElapsedMS      int  `json:"elapsed_ms"`
+	Steps          int  `json:"steps,omitempty"`
+	Interrupted    bool `json:"interrupted"`
+}
+type dialogStatus struct {
+	Timing  *turnTiming `json:"timing,omitempty"`
+	Enabled bool        `json:"enabled"`
+	Phase   string      `json:"phase"`
+	Reason  string      `json:"reason"`
+	Turns   int         `json:"turns"`
+}
 type agentStatus struct {
+	Dialog     *dialogStatus `json:"dialog,omitempty"`
 	Voice      *voiceStatus  `json:"voice,omitempty"`
 	State      string        `json:"state"`
 	Model      string        `json:"model"`

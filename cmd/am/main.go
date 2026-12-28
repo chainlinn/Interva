@@ -22,7 +22,8 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   doctor                  Check host, disk, shared memory, registry and Docker
   host init               Install/start Docker on Debian (root only)
   up [--image REF | --meeting | --agent | --voice]  Start or reuse a runtime
-  join CODE [--after 60s | --at RFC3339] [--request-id ID]  Queue a muted client join
+  join CODE [--voice] [--after 60s | --at RFC3339] [--request-id ID]  Join muted or start voice dialogue
+  talk start | stop | status     Control continuous in-meeting conversation
   meeting status           Inspect the live meeting window and virtual microphone
   mic mute | unmute        Control only the container's virtual microphone
   audio status | test       Inspect voice or test TTS and STT without playback
@@ -70,7 +71,7 @@ func parse(args []string) (options, error) {
 	o := options{command: args[0]}
 	args = args[1:]
 	switch o.command {
-	case "host", "model", "task", "tmeet", "audio", "meeting", "mic":
+	case "host", "model", "task", "tmeet", "audio", "meeting", "mic", "talk":
 		if len(args) == 0 {
 			return o, fmt.Errorf("missing_subcommand")
 		}
@@ -321,6 +322,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		}
 		if r.Agent != nil {
 			fmt.Fprintf(out, "agent=%s model=%s gateway=%s tmeet=%s\n", r.Agent.State, r.Agent.Model, r.Agent.ModelState, r.Agent.Tmeet)
+			if d := r.Agent.Dialog; d != nil {
+				fmt.Fprintf(out, "dialog=%s enabled=%t turns=%d reason=%s\n", d.Phase, d.Enabled, d.Turns, d.Reason)
+			}
 			if v := r.Agent.Voice; v != nil {
 				fmt.Fprintf(out, "voice=%s stt=%s vad=%s listening=%t tts_relay=%t\n", v.Output, v.STT, v.VAD, v.Listening, v.Relay)
 			}

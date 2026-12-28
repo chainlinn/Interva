@@ -50,8 +50,13 @@ else:
     else:
         req = request.Request(base + "/generate", parse.urlencode(fields).encode())
     with client.open(req, timeout=95) as response:
-        path = json.load(response)["path"]
+        report = json.load(response)
+        path = report["path"]
     if not re.fullmatch(r"/audio/[0-9a-f]{32}\.wav", path):
         raise SystemExit(1)
     with client.open(base + path, timeout=15) as clip:
+        # Framing is local to HC. The relay returns a plain WAV plus a timing header.
+        elapsed = report.get("elapsed")
+        if isinstance(elapsed, (float, int)) and 0 <= elapsed <= 120:
+            sys.stdout.buffer.write(b"IVT1" + round(elapsed * 1000).to_bytes(4, "big"))
         sys.stdout.buffer.write(clip.read(12_000_001))

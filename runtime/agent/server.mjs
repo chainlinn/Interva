@@ -8,6 +8,7 @@ import { Gateway, AgentPreferences, runPi } from './agent.mjs';
 import { taskFiles, names, authStatus, schedule, capabilities } from './tools.mjs';
 import { voice, voiceEnabled, voiceNames } from './voice.mjs';
 import { desktop, runJoin } from './join.mjs';
+import { Conversation } from './dialog.mjs';
 
 // This runtime owns the queue even if every management connection disappears.
 export class Runtime {
@@ -16,12 +17,14 @@ export class Runtime {
     this.queue = new Queue(root);
     this.gateway = new Gateway(home);
     this.preferences = new AgentPreferences(home);
+    this.dialog = new Conversation({ gateway: this.gateway, preferences: this.preferences });
+    this.talkStarting = false;
     this.current = null;
     this.testing = false;
   }
 
   async tick() {
-    if (this.current || this.testing) return;
+    if (this.current || this.testing || this.talkStarting) return;
     const task = this.queue.claim();
     if (!task) return;
     const abort = new AbortController();
@@ -37,12 +40,35 @@ export class Runtime {
       let result;
       if (task.kind === 'join') {
         if (!voiceEnabled) throw new Waiting('voice_not_enabled');
+        if (task.audio && !this.gateway.config) throw new Waiting('model_required');
+        if (this.dialog.status().enabled) throw new Fault('already_in_meeting');
         result = await runJoin({
           code: task.text,
           signal: abort.signal,
           event,
           sent: this.queue.logs(task.id).some((e) => e.type === 'join_sent'),
         });
+        abort.signal.throwIfAborted();
+        // The call outlives its join task and never owns the queue. A normal join
+        // observes device state only until the operator releases the mic.
+        await this.dialog.start();
+        if (abort.signal.aborted) {
+          await this.dialog.stop();
+          abort.signal.throwIfAborted();
+        }
+        if (task.audio) {
+          try {
+            abort.signal.throwIfAborted();
+            await desktop('unmute', '', abort.signal);
+            abort.signal.throwIfAborted();
+          } catch (err) {
+            await this.dialog.stop();
+            await desktop('mute').catch(() => {});
+            throw err;
+          }
+          result = JSON.stringify({ ...JSON.parse(result), mic_muted: false, dialog: true });
+        }
+        event(task.audio ? 'dialog_started' : 'dialog_armed');
       } else if (task.kind === 'check') {
         // Explicit offline diagnostic. Never presented as a model-generated result.
         const tools = capabilities(files);
@@ -57,6 +83,7 @@ export class Runtime {
         result = JSON.stringify({ ...status, screenshot: clip.file });
         await run('workspace_write', { name: 'report.json', content: result });
       } else {
+        if (task.audio && this.dialog.ownsAudio()) throw new Fault('dialog_active');
         result = await runPi({
           gateway: this.gateway,
           text: task.text,
@@ -96,18 +123,53 @@ export class Runtime {
         if (!voiceEnabled) throw new Fault('voice_not_enabled');
         if (typeof p.code !== 'string' || !/^[0-9]{9,11}$/.test(p.code))
           throw new Fault('invalid_meeting_code');
-        return q.submit({ kind: 'join', text: p.code, after: p.after, at: p.at, request_id: p.request_id });
+        return q.submit({
+          kind: 'join',
+          text: p.code,
+          after: p.after,
+          at: p.at,
+          request_id: p.request_id,
+          audio: p.audio === true,
+        });
+      case 'talk status':
+        return this.dialog.status();
+      case 'talk stop':
+        if (this.current?.kind === 'join' || this.talkStarting) throw new Fault('join_in_progress');
+        return this.dialog.stop();
+      case 'talk start': {
+        if (!voiceEnabled) throw new Fault('voice_not_enabled');
+        if (this.current || this.testing || this.talkStarting) throw new Fault('agent_busy');
+        if (!this.gateway.config) throw new Fault('model_required');
+        this.talkStarting = true;
+        try {
+          if (!this.dialog.status().enabled && (await desktop('status')).state !== 'in_meeting')
+            throw new Fault('meeting_not_confirmed');
+          await this.dialog.start();
+          await desktop('unmute');
+          return this.dialog.status();
+        } finally {
+          this.talkStarting = false;
+        }
+      }
       case 'mic mute':
       case 'mic unmute':
         if (!voiceEnabled) throw new Fault('voice_not_enabled');
         if (this.current?.kind === 'join' && p.op === 'mic unmute') throw new Fault('join_in_progress');
-        return desktop(p.op === 'mic mute' ? 'mute' : 'unmute');
+        if (p.op === 'mic mute') {
+          this.dialog.pause();
+          const result = await desktop('mute');
+          this.dialog.pause();
+          return result;
+        }
+        return desktop('unmute');
       case 'audio status':
-        return voice({ op: 'status' });
+        return { ...(await voice({ op: 'status' })), dialog: this.dialog.status() };
       case 'audio test':
         return voice({ op: 'test' });
       case 'speak':
       case 'listen':
+        if (this.dialog.ownsAudio()) throw new Fault('dialog_active');
+        return voice(p);
       case 'interrupt':
         return voice(p);
       case 'ping':
@@ -116,6 +178,7 @@ export class Runtime {
         return {
           state: this.current ? 'running' : 'idle',
           current_task: this.current?.id || '',
+          dialog: voiceEnabled ? this.dialog.status() : undefined,
           ...this.gateway.status(),
           tmeet: await authStatus(),
           voice: voiceEnabled
@@ -137,6 +200,7 @@ export class Runtime {
       case 'agent configure':
         return this.preferences.save(p);
       case 'model configure':
+        if (this.dialog.ownsAudio()) throw new Fault('dialog_active');
         if (this.current || this.testing) throw new Fault('agent_busy');
         return this.gateway.configure(p);
       case 'model status':
@@ -147,6 +211,7 @@ export class Runtime {
         };
       case 'model set':
       case 'model clear':
+        if (this.dialog.ownsAudio()) throw new Fault('dialog_active');
         if (this.current || this.testing) throw new Fault('agent_busy');
         if (p.op === 'model set') this.gateway.set(p);
         else this.gateway.clear();
@@ -259,6 +324,7 @@ function main() {
       runtime.queue.finish(runtime.current.id, 'failed', 'runtime_interrupted');
       runtime.current.abort.abort();
     }
+    runtime.dialog.stop();
     server.close();
     worker?.kill('SIGTERM');
     desktop.kill('SIGTERM');

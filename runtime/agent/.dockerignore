@@ -6,6 +6,7 @@
 !agent.mjs
 !tools.mjs
 !voice.mjs
+!dialog.mjs
 !queue.mjs
 !ctl.mjs
 !ctl.sh

@@ -33,7 +33,7 @@ class LocalSpeech(http.client.HTTPConnection):
         self.sock.connect(RELAY)
 
 
-def tts(text=None, style="", config=None):
+def tts(text=None, style="", config=None, timing=None):
     conn = LocalSpeech("localhost", timeout=120 if text else 10)
     try:
         if text is None:
@@ -45,6 +45,9 @@ def tts(text=None, style="", config=None):
         response = conn.getresponse()
         if response.status != 200:
             raise AudioError("tts_busy" if response.status == 429 else "tts_unavailable")
+        compute = response.getheader("X-Interva-Compute-Ms", "")
+        if timing is not None and compute.isdigit() and len(compute) <= 6:
+            timing["compute_ms"] = int(compute)
         data = response.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise AudioError("audio_too_large")
@@ -78,6 +81,19 @@ def pcm(data, voice=False):
         kernel = np.sinc(np.arange(-30, 31) * 0.30) * np.hamming(61)
         audio = np.convolve(audio, kernel / kernel.sum(), mode="same")[::3]
     return np.ascontiguousarray(audio, dtype=np.float32)
+
+
+def trim_padding(raw):
+    """Remove only quiet PCM at the outside of a synthesized phrase (48 kHz mono)."""
+    samples = np.frombuffer(raw, dtype="<i2")
+    # Use a low threshold and keep consonant onsets and natural pauses. Never
+    # remove silence inside the phrase. One-shot previews keep the original WAV.
+    audible = (samples > 80) | (samples < -80)
+    if not audible.any():
+        return raw
+    first = max(0, int(audible.argmax()) - 48 * 75)
+    last = len(samples) - max(0, int(audible[::-1].argmax()) - 48 * 125)
+    return raw[first * 2 : last * 2]
 
 
 class Recognizer:
@@ -196,17 +212,23 @@ class Audio:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
+            consumed = 0
             while self.listener or self.output or self.barge:
                 block = await asyncio.wait_for(proc.stdout.readexactly(1024), 5)
                 vad.accept_waveform(np.frombuffer(block, dtype="<i2").astype(np.float32) / 32768)
+                consumed += len(block) // 2
                 self.voice_detected = vad.is_speech_detected()
                 if prefs["barge_in"] and self.voice_detected and self.output and not self.barge:
                     self.barge = self.interrupt()["interrupted"]
                 if not vad.empty():
-                    samples = np.asarray(vad.front.samples, dtype=np.float32).copy()
+                    segment = vad.front
+                    samples = np.asarray(segment.samples, dtype=np.float32).copy()
+                    tail = max(0, consumed - segment.start - len(samples))
                     vad.pop()
                     if self.listener or self.barge:
-                        self.deliver(await self.decode(samples))
+                        decoded = await self.decode(samples)
+                        decoded["vad_tail_ms"] = round(1000 * tail / RATE)
+                        self.deliver(decoded)
                         break
         except (
             asyncio.IncompleteReadError,
@@ -244,13 +266,8 @@ class Audio:
             self.listener = None
             await self.release_monitor()
 
-    async def play(self, text, style):
-        started = time.monotonic()
-        self.phase = "synthesizing"
-        data = await asyncio.to_thread(tts, text, style)
-        raw = pcm(data, voice=True)
-        elapsed = round((time.monotonic() - started) * 1000)
-        proc = await asyncio.create_subprocess_exec(
+    async def open_player(self):
+        return await asyncio.create_subprocess_exec(
             "pacat",
             "--playback",
             "--device=interva_voice",
@@ -262,19 +279,78 @@ class Audio:
             stdin=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        self.phase = "playing"
+
+    async def play(self, text, style):
+        # Manual speak remains one clip. A conversation supplies a queue of phrases.
+        queue = text if isinstance(text, asyncio.Queue) else asyncio.Queue()
+        if isinstance(text, str):
+            queue.put_nowait(text)
+            queue.put_nowait(None)
+        metrics = {"parts": 0, "tts_ms": 0, "audio_ms": 0}
+        started = time.monotonic()
+        prefs = read_settings()
+        metrics["steps"] = prefs["steps"]
+        proc = None
+
+        async def prepare():
+            part = await queue.get()
+            if part is None:
+                return None
+            before = time.monotonic()
+            stats = {}
+            data = await asyncio.to_thread(tts, part, style, prefs, stats)
+            raw = pcm(data, voice=True)
+            if not isinstance(text, str):
+                raw = trim_padding(raw)
+            stats["total"] = round((time.monotonic() - before) * 1000)
+            return raw, stats
+
+        # A single player preserves order. Prefetch only the next clip, so a
+        # cancelled turn never leaves a queue of generation jobs on the relay.
+        self.phase = "synthesizing"
+        future = asyncio.create_task(prepare())
         try:
-            await asyncio.wait_for(proc.communicate(raw), len(raw) / 96000 + 6)
+            while True:
+                clip = await future
+                if clip is None:
+                    break
+                raw, stats = clip
+                if proc is None:
+                    proc = await self.open_player()
+                    metrics["first_tts_ms"] = stats["total"]
+                    if "compute_ms" in stats:
+                        metrics["first_compute_ms"] = stats["compute_ms"]
+                elif proc.returncode is not None:
+                    raise AudioError("playback_failed")
+                self.phase = "playing"
+                future = asyncio.create_task(prepare())
+                proc.stdin.write(raw)
+                if not metrics["parts"]:
+                    metrics["first_pcm_ms"] = round((time.monotonic() - started) * 1000)
+                metrics["parts"] += 1
+                metrics["audio_ms"] += round(len(raw) / 96)
+                metrics["tts_ms"] += stats["total"]
+                await asyncio.wait_for(proc.stdin.drain(), len(raw) / 96000 + 6)
+            if proc is None:
+                raise AudioError("empty_response")
+            proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), 8)
             if proc.returncode:
                 raise AudioError("playback_failed")
+        except asyncio.CancelledError:
+            return {"played": False, "interrupted": True, "device": "interva_mic", "timing": metrics}
         finally:
-            await terminate(proc)
+            future.cancel()
+            await asyncio.gather(future, return_exceptions=True)
+            if proc is not None:
+                await terminate(proc)
         return {
             "played": True,
             "interrupted": False,
             "device": "interva_mic",
-            "duration": round(len(raw) / 96000, 3),
-            "synthesis_ms": elapsed,
+            "duration": metrics["audio_ms"] / 1000,
+            "synthesis_ms": metrics["tts_ms"],
+            "timing": metrics,
         }
 
     async def speak(self, text, style):
@@ -311,6 +387,12 @@ class Audio:
                 except AudioError:
                     info["tts_ready"] = False
             return info
+        if op == "discard":
+            # A stopped or muted call must not pass its last interruption to another listener.
+            self.pending = None
+            self.barge = False
+            await self.release_monitor()
+            return {"discarded": True}
         if op == "interrupt":
             result = self.interrupt()
             if result["interrupted"]:
@@ -350,14 +432,38 @@ class Audio:
             return {**result, "source": sample, "synthesis_ms": elapsed, "played": False}
         raise AudioError("invalid_audio_command")
 
+    async def feed(self, reader, queue):
+        # Newline-delimited JSON, one bounded reply per connection. EOF always
+        # cancels the turn, even after the end marker while playback is draining.
+        total = 0
+        while True:
+            line = await asyncio.wait_for(reader.readline(), 125)
+            if not line:
+                return
+            item = json.loads(line)
+            if item == {"end": True}:
+                await queue.put(None)
+                await reader.read(1)
+                return
+            part = item.get("text") if isinstance(item, dict) else None
+            if not isinstance(part, str) or not part.strip() or total + len(part) > 240:
+                raise AudioError("invalid_speech")
+            total += len(part)
+            await queue.put(part)
+
     async def handle(self, reader, writer):
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 5))
             if not isinstance(request, dict):
                 raise AudioError("invalid_audio_command")
-            if request.get("op") in ("speak", "listen"):
-                work = asyncio.create_task(self.dispatch(request, reader))
-                disconnected = asyncio.create_task(reader.read(1))
+            if request.get("op") in ("speak", "listen", "stream"):
+                if request["op"] == "stream":
+                    queue = asyncio.Queue(maxsize=241)
+                    work = asyncio.create_task(self.speak(queue, ""))
+                    disconnected = asyncio.create_task(self.feed(reader, queue))
+                else:
+                    work = asyncio.create_task(self.dispatch(request, reader))
+                    disconnected = asyncio.create_task(reader.read(1))
                 try:
                     done, _ = await asyncio.wait(
                         (work, disconnected), return_when=asyncio.FIRST_COMPLETED
@@ -365,11 +471,13 @@ class Audio:
                     if work not in done:
                         work.cancel()
                         await asyncio.gather(work, return_exceptions=True)
+                        disconnected.result()
                         writer.close()
                         return
                     data = work.result()
                 finally:
                     disconnected.cancel()
+                    await asyncio.gather(disconnected, return_exceptions=True)
             else:
                 data = await self.dispatch(request, reader)
             result = {"ok": True, "data": data}

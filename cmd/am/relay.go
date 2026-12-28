@@ -92,6 +92,13 @@ func voiceHandler(call func(context.Context, speechRequest) ([]byte, error)) htt
 			w.Write([]byte("ready"))
 			return
 		}
+		if len(out) >= 8 && string(out[:4]) == "IVT1" {
+			elapsed := binary.BigEndian.Uint32(out[4:8])
+			out = out[8:]
+			if elapsed <= 120000 {
+				w.Header().Set("X-Interva-Compute-Ms", fmt.Sprint(elapsed))
+			}
+		}
 		if len(out) < 44 || len(out) > 12000000 || string(out[:4]) != "RIFF" || string(out[8:12]) != "WAVE" || int(binary.LittleEndian.Uint32(out[4:8])) != len(out)-8 {
 			http.Error(w, "invalid_audio", 502)
 			return

@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { Runtime } from './server.mjs';
 import { taskFiles } from './tools.mjs';
 import { runJoin } from './join.mjs';
-import { Waiting } from './queue.mjs';
+import { Fault, Waiting } from './queue.mjs';
+import { Conversation, Phrases, route } from './dialog.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 function fixture(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'interva-')));
@@ -173,6 +175,158 @@ test('public settings redact the model key and bind keep to the original endpoin
   assert.equal(settings.agent.max_tokens, 800);
   assert.equal(statSync(runtime.preferences.path).mode & 0o777, 0o600);
   assert.equal((await runtime.dispatch({ ...input, key_mode: 'none' })).has_key, false);
+});
+
+test('select only matching Tencent audio streams on this instance, with no fixed indexes', () => {
+  const media = {
+    client: '73',
+    properties: { 'application.name': 'Wemeet VoiceEngine', 'application.process.binary': 'wemeetapp' },
+  };
+  const snapshot = {
+    sinks: [{ name: 'interva_speaker', index: 15 }],
+    sources: [{ name: 'interva_mic', index: 9 }],
+    sink_inputs: [{ ...media, index: 12, sink: 15 }],
+    source_outputs: [{ ...media, index: 13, source: 9 }],
+  };
+  assert.deepEqual(route(snapshot), { id: '73:12', reason: '' });
+  snapshot.sources[0].mute = true;
+  assert.equal(route(snapshot).reason, 'mic_muted');
+  snapshot.sources[0].mute = false;
+  snapshot.source_outputs[0].corked = true;
+  assert.equal(route(snapshot).reason, 'client_muted');
+  snapshot.source_outputs = [];
+  assert.equal(route(snapshot).reason, 'client_muted');
+  snapshot.sink_inputs[0].sink = 8;
+  assert.equal(route(snapshot), null);
+});
+
+async function until(ok) {
+  for (let n = 0; n < 300; n++) {
+    if (ok()) return;
+    await sleep(5);
+  }
+  assert.fail('timed out waiting for a conversation transition');
+}
+
+test('incremental speech keeps numbers intact and flushes short tails', () => {
+  const p = new Phrases();
+  assert.deepEqual(p.push('总共是3.'), []);
+  assert.deepEqual(p.push('14万元。下一步'), ['总共是3.14万元。']);
+  assert.deepEqual(p.push('呢？', true), ['下一步呢？']);
+  const english = new Phrases();
+  assert.deepEqual(english.push('One simple example. More'), ['One simple example.']);
+  assert.deepEqual(english.push(' text!', true), ['More text!']);
+  const long = new Phrases().push('长'.repeat(250), true);
+  assert.equal(long.join('').length, 240);
+  assert.ok(long[0].length <= 18);
+});
+
+function mockDialog(t, answer) {
+  const ctx = { media: { id: 'first', reason: 'mic_muted' }, spoken: [], reads: 0, discarded: 0, heard: [] };
+  ctx.dialog = new Conversation({
+    gateway: { config: {} },
+    preferences: { values: {} },
+    poll: 5,
+    probe: async () => ctx.media,
+    answer,
+    audio: async (p, { signal, produce } = {}) => {
+      if (p.op === 'discard') {
+        ctx.discarded++;
+        return {};
+      }
+      if (p.op === 'stream') {
+        await produce((text) => ctx.spoken.push(text), signal);
+        return { played: true };
+      }
+      assert.equal(p.op, 'listen');
+      ctx.reads++;
+      if (ctx.reads === 1) throw new Fault('listen_timeout');
+      while (!ctx.heard.length) await sleep(2, undefined, { signal });
+      return { text: ctx.heard.shift() };
+    },
+  });
+  t.after(() => ctx.dialog.stop());
+  return ctx;
+}
+
+test('one loop, two conversation turns, silent timeout, pause, resume, then leave', async (t) => {
+  const lengths = [];
+  const c = mockDialog(t, async (_g, _p, msgs) => {
+    lengths.push(msgs.length);
+    return { role: 'assistant', content: [{ type: 'text', text: 'private response' }] };
+  });
+  await Promise.all([c.dialog.start(), c.dialog.start()]);
+  assert.equal(c.dialog.status().phase, 'paused');
+  assert.equal(c.reads, 0);
+  c.heard.push('private one', 'private two');
+  c.media.reason = '';
+  await until(() => c.dialog.status().turns === 2);
+  assert.deepEqual(lengths, [1, 3]);
+  assert.equal(c.reads, 4);
+  assert.doesNotMatch(JSON.stringify(c.dialog.status()), /private/);
+  c.media.reason = 'mic_muted';
+  await until(() => c.dialog.status().phase === 'paused' && c.discarded === 1);
+  const before = c.reads;
+  c.heard.push('after pause');
+  await sleep(20);
+  assert.equal(c.reads, before);
+  c.media.reason = '';
+  await until(() => c.dialog.status().turns === 3);
+  c.media = null;
+  await until(() => !c.dialog.status().enabled);
+  assert.equal(c.dialog.status().reason, 'meeting_ended');
+  c.media = { id: 'new', reason: '' };
+  c.heard.push('new meeting');
+  await c.dialog.start();
+  await until(() => c.dialog.status().turns === 1);
+  assert.equal(lengths.at(-1), 1);
+  await c.dialog.stop();
+  assert.equal(c.dialog.status().enabled, false);
+});
+
+test('playback can begin before the model completes and speech order is stable', async (t) => {
+  let finish;
+  const c = mockDialog(t, async (_g, _p, _messages, _signal, emit) => {
+    await emit('第一段回答。');
+    await new Promise((resolve) => {
+      finish = resolve;
+    });
+    await emit('再补充一点。');
+    return { role: 'assistant', content: [{ type: 'text', text: '第一段回答。再补充一点。' }] };
+  });
+  c.media.reason = '';
+  c.heard.push('test');
+  await c.dialog.start();
+  await until(() => !!finish);
+  assert.deepEqual(c.spoken, ['第一段回答。']);
+  assert.equal(c.dialog.status().turns, 0);
+  finish();
+  await until(() => c.dialog.status().turns === 1);
+  assert.deepEqual(c.spoken, ['第一段回答。', '再补充一点。']);
+  assert.doesNotMatch(JSON.stringify(c.dialog.status()), /回答|补充|test/);
+});
+
+test('changed stream and operator stop discard in-flight model responses', async (t) => {
+  for (const action of ['stop', 'change']) {
+    let release;
+    const c = mockDialog(
+      t,
+      async () =>
+        new Promise((r) => {
+          release = r;
+        }),
+    );
+    c.media.reason = '';
+    c.heard.push('private');
+    await c.dialog.start();
+    await until(() => c.dialog.status().phase === 'thinking');
+    if (action === 'change') c.media.id = 'other';
+    const stopped = action === 'stop' ? c.dialog.stop() : Promise.resolve();
+    release({ role: 'assistant', content: [{ type: 'text', text: 'late' }] });
+    await stopped;
+    await until(() => !c.dialog.status().enabled);
+    assert.deepEqual(c.spoken, []);
+  }
 });
 
 test('workspace and gateway isolation', async (t) => {

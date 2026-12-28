@@ -45,6 +45,8 @@ func webOperation(path string, input map[string]any) (map[string]any, error) {
 		copyKeys("timeout")
 	case "interrupt":
 		req["op"] = "interrupt"
+	case "talk-start", "talk-stop", "talk-status":
+		req["op"] = strings.Replace(path, "-", " ", 1)
 	case "mic":
 		mute, ok := input["muted"].(bool)
 		if !ok {
@@ -63,7 +65,7 @@ func webOperation(path string, input map[string]any) (map[string]any, error) {
 		}
 		req["op"] = "join"
 		req["code"] = o.value
-		copyKeys("after", "at", "request_id")
+		copyKeys("after", "at", "request_id", "audio")
 	case "task":
 		switch input["kind"] {
 		case "ask":

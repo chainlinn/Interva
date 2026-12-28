@@ -2,7 +2,7 @@
 
 [![Linux amd64 CI](https://github.com/chainlinn/Interva/actions/workflows/build.yml/badge.svg)](https://github.com/chainlinn/Interva/actions/workflows/build.yml)
 
-Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。支持按会议号提交入会任务，已完成真实测试会议入会、虚拟麦克风开麦和一次听答。持续对话与自动离会仍待验收。
+Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。支持按会议号提交入会任务，已完成真实测试会议入会、虚拟麦克风开麦和一次听答。已支持连续听答，自动离会仍待验收。
 
 [Agent 使用指南](AGENT.md) · [发布与实施计划](PLAN.md)
 
@@ -105,6 +105,8 @@ am join "$MEETING_CODE" --json
 am task get "$TASK_ID" --json
 am task logs "$TASK_ID" --json
 ```
+
+若需要持续听答，使用 `am join "$MEETING_CODE" --voice`，或在设置页的「会议与任务」中勾选「入会后自动解除虚拟静音并开启听答」。默认先静音入会，执行 `am mic unmute` 后开始听答。请仅在获准使用语音的会议中开启。用 `am talk status --json` 查看[上一轮分段耗时](VOICE.md#查看回答延迟)，`am talk stop` 停止本场听答。
 
 提交成功只表示任务已入队。用返回的 `data.task_id` 查询结果。计划入会可加 `--after 60s` 或 `--at` 和带时区的 RFC3339 时间。任务会先静音虚拟麦克风，再调用客户端。详见 [入会状态与权限](AGENT.md#7-按会议号入会)。
 

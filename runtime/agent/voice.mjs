@@ -5,25 +5,50 @@ export const voiceEnabled = process.env.INTERVA_VOICE === '1';
 export const voiceNames = ['speak', 'listen', 'interrupt'];
 
 // Private container IPC. File bodies never pass through the task DB or model gateway.
-export function voice(input, { body, signal } = {}) {
+export function voice(input, { body, signal, produce } = {}) {
   if (!voiceEnabled) throw new Fault('voice_not_enabled');
   return new Promise((resolve, reject) => {
     const conn = net.createConnection('/tmp/interva/voice.sock');
     let data = '';
     conn.setEncoding('utf8');
     conn.setTimeout(input.op === 'local_status' ? 1500 : 260000, () => conn.destroy(new Error('timeout')));
-    const abort = () => conn.destroy(new Error('cancelled'));
+    // One full-duplex socket owns the entire reply. Once interrupted, the worker
+    // closes it, so no late model delta can start another playback.
+    const generation = new AbortController();
+    const abort = () => {
+      generation.abort();
+      conn.destroy(new Error('cancelled'));
+    };
     conn.on('connect', () => {
       conn.write(JSON.stringify(input) + '\n');
       if (body) conn.write(body);
+      if (produce) {
+        const send = (text) => {
+          generation.signal.throwIfAborted();
+          conn.write(JSON.stringify({ text }) + '\n');
+        };
+        produce(send, generation.signal)
+          .then(() => {
+            if (!generation.signal.aborted) conn.write('{"end":true}\n');
+          })
+          .catch((error) => {
+            if (generation.signal.aborted) return;
+            reject(error);
+            conn.destroy();
+          });
+      }
     });
     conn.on('data', (chunk) => {
       data += chunk;
       if (data.length > 65536) conn.destroy(new Error('invalid_response'));
     });
     conn.on('error', () => reject(new Fault('voice_unavailable')));
-    conn.on('close', () => signal?.removeEventListener('abort', abort));
+    conn.on('close', () => {
+      generation.abort();
+      signal?.removeEventListener('abort', abort);
+    });
     conn.on('end', () => {
+      generation.abort();
       try {
         const response = JSON.parse(data);
         if (response.ok) resolve(response.data);
