@@ -2,7 +2,7 @@
 
 [![Linux amd64 CI](https://github.com/chainlinn/Interva/actions/workflows/build.yml/badge.svg)](https://github.com/chainlinn/Interva/actions/workflows/build.yml)
 
-Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套命令。**M1 支持在本机或 SSH 目标上运行一个隔离的虚拟显示容器。** 腾讯会议、企业微信登录、Agent 和只读 WebUI 的交付顺序见 [PLAN.md](PLAN.md)。
+Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。M2 已支持在目标 Docker 主机上构建腾讯会议私有镜像，使用企业微信登录，并在容器内识别状态、截图。任务执行、常驻只读 WebUI 和实际面试见 [PLAN.md](PLAN.md)。
 
 ## 最短流程
 
@@ -13,18 +13,43 @@ sha256sum -c SHA256SUMS
 install -m 0755 am-linux-amd64 /usr/local/bin/am
 am doctor --json
 # 空白 Debian 主机首次安装 Docker 时，由 root 显式执行 am host init
-am up
+am up --meeting
+am login
 am status --json
 ```
 
 `am up` 首次创建 `interva-default` 和两个独立命名卷，等待显示服务健康。重复执行复用实例。已停止时启动原容器。开发版首次运行会用二进制内嵌的 Dockerfile 和入口脚本在目标机构建 `ghcr.io/chainlinn/interva-runtime:dev`，需要访问 Docker Hub 和 Debian 软件源。这个标签仅在目标机生成，不会自动推送。正式版默认拉取匹配版本的 GHCR 镜像。
+
+## 登录与观察
+
+首次运行 `am up --meeting` 会在目标 Docker 主机使用 [私有构建配方](runtime/meeting/Dockerfile) 从腾讯官方下载 Linux amd64 客户端 3.26.10.401、校验 SHA-256 并构建本地镜像。需要出站 HTTPS 和 Debian 软件源访问权限。不要把生成的私有镜像或登录后的实例上传到公共仓库。通用显示镜像和业务镜像使用不同标签。
+
+已有纯显示实例时，先核对 `am status --json` 确认目标。执行 `am stop` 和 `am rm` 保留卷，再执行 `am up --meeting`。对已安装腾讯会议的现有实例重复执行 `am up --meeting` 会复用当前容器，不会自动升级或替换实例。
+
+**请使用独立的企业微信测试账号。** 同一账号登录另一台电脑可能导致原会话下线。首次使用时，`am login` 只选择企业微信入口。本人在终端阅读并确认腾讯协议后，使用企业微信扫码并在手机上确认。不要把二维码、授权界面或截图贴到公开的日志、Issue 或 AI 对话中。
+
+如终端太窄，可在自己的电脑通过已有 SSH 别名连接管理机，开启短时只读预览。
+
+```sh
+ssh -t -L 127.0.0.1:8814:127.0.0.1:8814 interview-host am login --view
+```
+
+按终端提示完成协议确认后，打开 http://127.0.0.1:8814/ 。预览仅监听管理机的回环地址，最长 5 分钟，页面观察到登录成功后结束。只在可信单用户机器上开启，使用结束可按 Ctrl+C 关闭。二维码过期时重新执行登录命令。Web 页没有任何写操作，也不提供远程桌面。
+
+| 命令 | 作用 |
+|---|---|
+| `am login --json` | 选择企业微信入口或重新打开过期二维码。不会代为确认条款或输出二维码。等待本人授权时返回 `action=waiting_for_user` |
+| `am status --json` | 只读探测桌面状态。无需联网访问管理端或上传屏幕 |
+| `am screenshot --output current.png` | 显式将画面保存到运行 am 的计算机，文件权限 0600，拒绝覆盖已有文件。可能包含个人信息或登录二维码 |
+
+容器内通过窗口进程、几何尺寸、中文 OCR 和二维码位置识别状态，普通查询只返回枚举。遇到未知窗口时不会猜测点击位置。识别规则针对固定版本和 1280 × 800 虚拟屏幕，换版本应重新验证。账号目录保留不等于免登录。实际重建测试中曾再次要求授权，重建后请先检查状态再决定是否需要扫码。
 
 ## 通过 SSH 管理
 
 ```sh
 am doctor --host interview-host --json
 am host init --host interview-host   # 仅在需要安装或启动 Docker 时执行
-am up --host interview-host --json
+am up --meeting --host interview-host --json
 am status --host interview-host --json
 ```
 
@@ -37,13 +62,13 @@ am status --host interview-host --json
 | `am version` | 查看 CLI 版本，无需连接服务器 |
 | `am doctor` | 检查目标、系统架构、根分区和 `/dev/shm` 可用空间、到 GHCR 的 TCP 443 连接以及 Docker 引擎 |
 | `am host init` | 在 systemd 管理的 Debian amd64 上按需安装并启动 Docker，已有可用引擎时不修改系统 |
-| `am up [--image REF]` | 支持带标签或 SHA-256 摘要的兼容运行镜像。已有实例时不静默替换镜像 |
+| `am up` | 仅启动通用显示环境。`--meeting` 构建并启动本地会议镜像，`--image REF` 指定兼容镜像，二选一 |
 | `am status` | 只读查询实例。未创建时报告 `absent` |
 | `am stop` | 停止容器并保留数据。显式停止的容器不会随 Docker 自动启动 |
 | `am rm` | 只移除已停止的自有容器，保留两个卷 |
 | `am purge --confirm default` | **不可逆**。容器已移除时，显式清除当前目标上确定归属于 `default` 的两个卷 |
 
-`--json` 在标准输出中返回单个 JSON 对象。退出码 0 表示命令成功，1 表示执行失败，2 表示参数无效。`ok` 表示操作是否成功，`container.state` 与 `container.health` 分别表示 Docker 的运行和健康状态。即使显示服务为 `healthy`，本阶段仍明确报告 `client=not_installed` 和 `account=unknown`。`ghcr_tcp_reachable` 只测 TCP 连通性，无法验证镜像权限；断网时仍可复用缓存的镜像。
+`--json` 在标准输出中返回单个 JSON 对象。退出码 0 表示命令成功，1 表示执行失败，2 表示参数无效。`ok` 表示操作是否成功，`container.state` 与 `container.health` 分别表示 Docker 的运行和健康状态。`healthy` 只代表虚拟显示服务健康。纯显示实例报告 `client=not_installed`。会议实例还需判断 `container.client=running` 和 `container.account=ready`。其他账号状态包括 `login_required`、`consent`、`scan`、`confirm`、`expired`、`reauth_required`、`attention` 和 `unknown`。`ghcr_tcp_reachable` 只测 TCP 连通性，无法验证镜像权限；断网时仍可复用缓存的镜像。
 
 `interva-default-profile` 挂载到 `/home/meeting`，`interva-default-workspace` 挂载到 `/workspace`。容器以 UID 10001 运行，启用 `no-new-privileges`、`--cap-drop ALL`、512 MiB 共享内存上限和 `unless-stopped` 重启策略。不要挂载宿主 Docker socket、真实账号目录或 SSH 密钥。
 
