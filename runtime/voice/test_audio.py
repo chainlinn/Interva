@@ -1,11 +1,16 @@
 """Model-free regression tests. No network, microphone or private data."""
 
 import asyncio
+import base64
 import io
 import sys
+import tempfile
 import unittest
 import wave
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+
+import preferences
 
 # Keep NumPy's imports intact while substituting only the optional model backend.
 sys.modules["sherpa_onnx"] = Mock()
@@ -18,6 +23,54 @@ def fixture(rate=48000, channels=1, width=2):
         wav.setparams((channels, width, rate, 0, "NONE", ""))
         wav.writeframes(bytes(rate * width * channels))
     return data.getvalue()
+
+
+class PreferencesTest(unittest.TestCase):
+    def test_private_clone_and_removal(self):
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.object(preferences, "PROFILE", Path(home) / ".interva" / "voice.json"),
+        ):
+            ref = base64.b64encode(fixture()).decode()
+            voice = preferences.save_settings(
+                {"mode": "clone", "reference": ref, "steps": 6, "cfg": 2.7}
+            )
+            self.assertNotIn("reference", voice)
+            self.assertEqual(voice["reference_seconds"], 1.0)
+            self.assertEqual(preferences.PROFILE.stat().st_mode & 0o777, 0o600)
+            params = preferences.synthesis(preferences.read_settings(), "hi")
+            self.assertEqual(params["reference"], ref)
+            self.assertEqual(params["steps"], 6)
+            self.assertEqual(params["cfg"], 2.7)
+            with self.assertRaises(preferences.SettingError):
+                preferences.save_settings({"mode": "clone", "reference": "not a wav"})
+            self.assertEqual(preferences.read_settings()["reference"], ref)
+            preferences.save_settings({"mode": "design", "style": "soft"})
+            params = preferences.synthesis(preferences.read_settings(), "hi")
+            self.assertNotIn("reference", params)
+            self.assertEqual(params["style"], "soft")
+            cleared = preferences.save_settings({"remove_reference": True, "mode": "default"})
+            self.assertFalse(cleared["has_reference"])
+            self.assertNotIn("reference", preferences.read_settings())
+
+    def test_invalid_values(self):
+        for bad in [
+            {"mode": "clone"},
+            {"mode": "other"},
+            {"steps": True},
+            {"steps": 4.5},
+            {"cfg": 5},
+            {"cfg": float("nan")},
+            {"style": "a" * 121},
+            {"min_silence": 0},
+            {"barge_in": 1},
+            {"max_speech": 31},
+            {"listen_timeout": 62},
+            {"reference": "abc"},
+            {"extra": "bad"},
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(preferences.SettingError):
+                preferences.update({}, bad)
 
 
 class AudioTest(unittest.IsolatedAsyncioTestCase):
@@ -34,9 +87,10 @@ class AudioTest(unittest.IsolatedAsyncioTestCase):
     async def test_status_and_diagnostic_never_open_devices(self):
         worker = audio.Audio(Mock())
         worker.asr.decode.return_value = {"text": "test"}
-        with patch.object(audio, "tts", return_value=fixture()) as synth, patch.object(
-            asyncio, "create_subprocess_exec"
-        ) as device:
+        with (
+            patch.object(audio, "tts", return_value=fixture()) as synth,
+            patch.object(asyncio, "create_subprocess_exec") as device,
+        ):
             status = await worker.dispatch({"op": "local_status"}, None)
             self.assertNotIn("tts_ready", status)
             synth.assert_not_called()

@@ -2,7 +2,7 @@
 
 [![Linux amd64 CI](https://github.com/chainlinn/Interva/actions/workflows/build.yml/badge.svg)](https://github.com/chainlinn/Interva/actions/workflows/build.yml)
 
-Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。支持按会议号提交入会任务，已验证隔离环境中的单轮语音追问。真实会议的入会与通话仍待验收。
+Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同一套 Linux 命令。一个私有容器运行 Pi、腾讯会议、官方 tmeet 和持久化任务队列。关闭管理端后任务仍可继续执行。当前支持状态检查、截图、日程查询和可选的虚拟音频。支持按会议号提交入会任务，已完成真实测试会议入会、虚拟麦克风开麦和一次听答。持续对话与自动离会仍待验收。
 
 [Agent 使用指南](AGENT.md) · [发布与实施计划](PLAN.md)
 
@@ -34,6 +34,29 @@ am ui
 ```
 
 无需配置模型即可运行 `am task check` 做离线诊断。模型、日程授权、去重、取消、恢复、文件导出和面板访问详见 [AGENT.md](AGENT.md)。账号卷与工作卷可能含敏感数据，请勿公开。客户端登录和 `tmeet` 授权独立。
+
+### 浏览器设置
+
+运行 `am ui` 后访问 [运行概览](http://127.0.0.1:8815/)，选择右上角的[声音与设置](http://127.0.0.1:8815/settings)。概览和设置共用一个端口。默认仅监听回环地址，局域网部署可使用下方的 systemd 服务。
+
+- **声音**提供默认音色、自然语言风格、录音或文件克隆、浏览器试听、合成参数、语音检测和打断设置。
+- **模型与对话**配置网关地址、模型、密钥、角色偏好、输出上限和任务超时。已有密钥不回显。切换接口地址时需要重新提供密钥或显式选择免密。
+- **会议与任务**支持按会议号入会、定时下发任务、按任务授权语音工具，以及主动发声、听取、打断和虚拟麦克风控制。普通试听不会向会议发声。
+
+设置页可执行写操作。浏览器访问权等同于使用这些受限管理功能的权限。同源检查和请求令牌用于防止其他网页发起操作，无法隔离同机其他用户。账号登录和 OAuth 继续由本人在交互终端完成。服务升级后重启 `am ui` 并刷新页面。
+
+### 局域网直接访问
+
+如需从固定管理设备打开页面，请在目标 Linux 主机上安装 [systemd 单元](deploy/interva-ui.service)。示例里的 `192.0.2.50/32` 替换为管理设备的实际 IPv4 地址，`meeting.lan` 替换为服务器的局域网域名。如只用 IP 访问，可省略 `--hostname`。先确认没有其他程序占用监听端口。
+
+```sh
+install -m 0644 deploy/interva-ui.service /etc/systemd/system/interva-ui.service
+printf '%s\n' 'INTERVA_UI_ARGS=--listen 0.0.0.0:8815 --allow 192.0.2.50/32 --hostname meeting.lan' > /etc/default/interva-ui
+systemctl daemon-reload
+systemctl enable --now interva-ui
+```
+
+浏览器使用 `http://服务器IPv4:8815/settings`，无需 SSH 转发。`--allow` 是来源网段限制，所有放行来源都能修改设置并操作会议。不要公开到互联网。地址发生变化后更新 `/etc/default/interva-ui` 并执行 `systemctl restart interva-ui`。HTTP 不加密，替换密钥或使用敏感样本时建议启用 HTTPS。在参数中加入 `--tls-cert /path/fullchain.pem --tls-key /path/key.pem`，使用浏览器信任且匹配访问地址的证书。直接录音依赖浏览器安全上下文，普通局域网 HTTP 仍可上传文件、试听并保存。
 
 ## 启用语音
 

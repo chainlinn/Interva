@@ -4,7 +4,7 @@ import { chmodSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Queue, Fault, Waiting } from './queue.mjs';
-import { Gateway, runPi } from './agent.mjs';
+import { Gateway, AgentPreferences, runPi } from './agent.mjs';
 import { taskFiles, names, authStatus, schedule, capabilities } from './tools.mjs';
 import { voice, voiceEnabled, voiceNames } from './voice.mjs';
 import { desktop, runJoin } from './join.mjs';
@@ -15,6 +15,7 @@ export class Runtime {
     this.root = root;
     this.queue = new Queue(root);
     this.gateway = new Gateway(home);
+    this.preferences = new AgentPreferences(home);
     this.current = null;
     this.testing = false;
   }
@@ -25,7 +26,11 @@ export class Runtime {
     if (!task) return;
     const abort = new AbortController();
     this.current = { id: task.id, kind: task.kind, abort };
-    const timer = setTimeout(() => abort.abort(), 180000);
+    const preferences = this.preferences.values;
+    const timer = setTimeout(
+      () => abort.abort(),
+      ['join', 'check'].includes(task.kind) ? 180000 : preferences.timeout * 1000,
+    );
     const event = (type, tool) => this.queue.event(task.id, type, tool);
     try {
       const files = taskFiles(this.root, task.id);
@@ -61,6 +66,7 @@ export class Runtime {
           requireTools: task.require_tools,
           grounded: task.kind === 'agent',
           audio: task.audio === true,
+          preferences,
         });
       }
       if (abort.signal.aborted) throw new Fault('task_timeout');
@@ -120,6 +126,19 @@ export class Runtime {
         };
       case 'tools':
         return { tools: names, optional_voice: voiceEnabled ? voiceNames : [] };
+      case 'settings':
+        return {
+          model: this.gateway.publicConfig(),
+          agent: this.preferences.values,
+          tools: names,
+          optional_voice: voiceEnabled ? voiceNames : [],
+          voice_enabled: voiceEnabled,
+        };
+      case 'agent configure':
+        return this.preferences.save(p);
+      case 'model configure':
+        if (this.current || this.testing) throw new Fault('agent_busy');
+        return this.gateway.configure(p);
       case 'model status':
         return {
           ...this.gateway.status(),

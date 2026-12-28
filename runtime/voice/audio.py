@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import sherpa_onnx as sherpa
+from preferences import SettingError, read_settings, synthesis
 
 ROOT = Path(__file__).resolve().parent
 SOCKET = "/tmp/interva/voice.sock"
@@ -32,13 +33,14 @@ class LocalSpeech(http.client.HTTPConnection):
         self.sock.connect(RELAY)
 
 
-def tts(text=None, style=""):
+def tts(text=None, style="", config=None):
     conn = LocalSpeech("localhost", timeout=120 if text else 10)
     try:
         if text is None:
             conn.request("GET", "/health")
         else:
-            body = json.dumps({"text": text, "style": style}, ensure_ascii=False).encode()
+            params = synthesis(config or read_settings(), text, style)
+            body = json.dumps(params, ensure_ascii=False).encode()
             conn.request("POST", "/speak", body, {"Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status != 200:
@@ -90,13 +92,24 @@ class Recognizer:
             provider="cpu",
             decoding_method="greedy_search",
         )
+        self.models = models
+        self.vad = None
+        self.vad_key = None
+
+    def detector(self, prefs):
+        key = (prefs["min_speech"], prefs["min_silence"], prefs["max_speech"])
+        if self.vad is not None and self.vad_key == key:
+            self.vad.reset()
+            return self.vad
         config = sherpa.VadModelConfig()
-        config.silero_vad.model = str(models / "silero_vad.onnx")
-        config.silero_vad.min_speech_duration = 0.22
-        config.silero_vad.min_silence_duration = 0.55
-        config.silero_vad.max_speech_duration = 20
+        config.silero_vad.model = str(self.models / "silero_vad.onnx")
+        config.silero_vad.min_speech_duration = prefs["min_speech"]
+        config.silero_vad.min_silence_duration = prefs["min_silence"]
+        config.silero_vad.max_speech_duration = prefs["max_speech"]
         config.sample_rate = RATE
-        self.vad = sherpa.VoiceActivityDetector(config, buffer_size_in_seconds=30)
+        self.vad = sherpa.VoiceActivityDetector(config, buffer_size_in_seconds=35)
+        self.vad_key = key
+        return self.vad
 
     def decode(self, samples):
         start = time.monotonic()
@@ -168,10 +181,10 @@ class Audio:
             self.pending = None
 
     async def monitor(self):
-        vad = self.asr.vad
-        vad.reset()
         proc = None
         try:
+            prefs = read_settings()
+            vad = self.asr.detector(prefs)
             proc = await asyncio.create_subprocess_exec(
                 "parec",
                 "--device=interva_speaker.monitor",
@@ -187,7 +200,7 @@ class Audio:
                 block = await asyncio.wait_for(proc.stdout.readexactly(1024), 5)
                 vad.accept_waveform(np.frombuffer(block, dtype="<i2").astype(np.float32) / 32768)
                 self.voice_detected = vad.is_speech_detected()
-                if self.voice_detected and self.output and not self.barge:
+                if prefs["barge_in"] and self.voice_detected and self.output and not self.barge:
                     self.barge = self.interrupt()["interrupted"]
                 if not vad.empty():
                     samples = np.asarray(vad.front.samples, dtype=np.float32).copy()
@@ -195,7 +208,14 @@ class Audio:
                     if self.listener or self.barge:
                         self.deliver(await self.decode(samples))
                         break
-        except (asyncio.IncompleteReadError, TimeoutError, OSError, RuntimeError, AudioError):
+        except (
+            asyncio.IncompleteReadError,
+            TimeoutError,
+            OSError,
+            RuntimeError,
+            AudioError,
+            SettingError,
+        ):
             self.deliver(AudioError("monitor_failed"))
         finally:
             self.voice_detected = False
@@ -297,7 +317,7 @@ class Audio:
                 await asyncio.gather(self.output, return_exceptions=True)
             return result
         if op == "listen":
-            seconds = p.get("timeout", 15)
+            seconds = p["timeout"] if "timeout" in p else read_settings()["listen_timeout"]
             if type(seconds) is not int or not 1 <= seconds <= 60:
                 raise AudioError("invalid_timeout")
             return await self.listen(seconds)
@@ -353,7 +373,7 @@ class Audio:
             else:
                 data = await self.dispatch(request, reader)
             result = {"ok": True, "data": data}
-        except AudioError as exc:
+        except (AudioError, SettingError) as exc:
             result = {"ok": False, "error": str(exc)}
         except (OSError, RuntimeError, ValueError, TypeError, AttributeError, EOFError):
             result = {"ok": False, "error": "audio_failed"}

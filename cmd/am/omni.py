@@ -1,7 +1,9 @@
 # Run on the TTS host over HC. Only these two loopback endpoints are reachable.
+import base64
 import json
 import re
 import sys
+import uuid
 from urllib import parse, request
 
 
@@ -20,8 +22,34 @@ if not query:
         raise SystemExit(1)
     print("ready")
 else:
-    body = parse.urlencode({"text": query["text"], "style": query.get("style", "")}).encode()
-    with client.open(base + "/generate", body, timeout=95) as response:
+    fields = {field: query[field] for field in ("text", "style", "steps", "cfg") if field in query}
+    if query.get("reference"):
+        reference = base64.b64decode(query["reference"], validate=True)
+        if len(reference) > 8 * 1024 * 1024:
+            raise SystemExit(1)
+        boundary = uuid.uuid4().hex
+        parts = [
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode()
+            for key, value in fields.items()
+        ]
+        parts.extend(
+            [
+                (
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="reference"; filename="reference.wav"\r\n'
+                    "Content-Type: audio/wav\r\n\r\n"
+                ).encode(),
+                reference,
+                f"\r\n--{boundary}--\r\n".encode(),
+            ]
+        )
+        req = request.Request(
+            base + "/generate",
+            b"".join(parts),
+            {"Content-Type": "multipart/form-data; boundary=" + boundary},
+        )
+    else:
+        req = request.Request(base + "/generate", parse.urlencode(fields).encode())
+    with client.open(req, timeout=95) as response:
         path = json.load(response)["path"]
     if not re.fullmatch(r"/audio/[0-9a-f]{32}\.wav", path):
         raise SystemExit(1)

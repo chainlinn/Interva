@@ -27,8 +27,11 @@ const voiceDir = "/var/lib/interva-tts"
 var omniClient string
 
 type speechRequest struct {
-	Text  string `json:"text,omitempty"`
-	Style string `json:"style,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	Style     string   `json:"style,omitempty"`
+	Steps     *int     `json:"steps,omitempty"`
+	CFG       *float64 `json:"cfg,omitempty"`
+	Reference []byte   `json:"reference,omitempty"`
 }
 
 func synthesize(ctx context.Context, input speechRequest) ([]byte, error) {
@@ -54,9 +57,11 @@ func voiceHandler(call func(context.Context, speechRequest) ([]byte, error)) htt
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/health":
 		case r.Method == "POST" && r.URL.Path == "/speak":
-			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12_000_000))
 			d.DisallowUnknownFields()
-			if d.Decode(&job) != nil || d.Decode(&struct{}{}) != io.EOF || strings.TrimSpace(job.Text) == "" || utf8.RuneCountInString(job.Text) > 240 || utf8.RuneCountInString(job.Style) > 120 {
+			if d.Decode(&job) != nil || d.Decode(&struct{}{}) != io.EOF || strings.TrimSpace(job.Text) == "" || utf8.RuneCountInString(job.Text) > 240 || utf8.RuneCountInString(job.Style) > 120 ||
+				(job.Steps != nil && (*job.Steps < 4 || *job.Steps > 20)) || (job.CFG != nil && (*job.CFG < 1 || *job.CFG > 4)) ||
+				(job.Reference != nil && (len(job.Reference) < 44 || len(job.Reference) > 8<<20 || string(job.Reference[:4]) != "RIFF" || string(job.Reference[8:12]) != "WAVE")) {
 				http.Error(w, "invalid_speech", 400)
 				return
 			}

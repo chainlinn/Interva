@@ -9,7 +9,7 @@ import (
 
 //go:embed Dockerfile entrypoint.sh meeting/Dockerfile meeting/start.sh meeting/observe.py
 //go:embed agent/Dockerfile agent/package.json agent/package-lock.json agent/AGENTS.md agent/ctl.sh agent/capture.py agent/agent.mjs agent/ctl.mjs agent/server.mjs agent/queue.mjs agent/tools.mjs agent/voice.mjs agent/join.mjs agent/meeting.py
-//go:embed voice/Dockerfile voice/requirements.txt voice/models.sh voice/pulse.pa voice/audio.py voice/start.sh voice/desktop.sh voice/alsa-view.c
+//go:embed voice/Dockerfile voice/requirements.txt voice/models.sh voice/pulse.pa voice/audio.py voice/start.sh voice/desktop.sh voice/alsa-view.c voice/preferences.py
 var files embed.FS
 
 func Context() ([]byte, error) {
@@ -25,7 +25,7 @@ func AgentContext() ([]byte, error) {
 }
 
 func VoiceContext() ([]byte, error) {
-	return archive("voice/", "Dockerfile", "requirements.txt", "models.sh", "pulse.pa", "audio.py", "start.sh", "desktop.sh", "alsa-view.c")
+	return archive("voice/", "Dockerfile", "requirements.txt", "models.sh", "pulse.pa", "audio.py", "start.sh", "desktop.sh", "alsa-view.c", "preferences.py")
 }
 
 func archive(prefix string, names ...string) ([]byte, error) {

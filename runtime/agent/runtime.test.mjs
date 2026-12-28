@@ -142,6 +142,39 @@ test('computer audio requires a fresh join, only connects once', async () => {
   assert.deepEqual(actions, ['join', 'status', 'connect', 'status']);
 });
 
+test('public settings redact the model key and bind keep to the original endpoint', async (t) => {
+  const f = fixture(t);
+  const input = {
+    op: 'model configure',
+    base_url: 'https://example.org/v1/',
+    model: 'example',
+    key_mode: 'replace',
+    api_key: 'local-test-secret',
+  };
+  const saved = await f.runtime.dispatch(input);
+  assert.equal(saved.has_key, true);
+  assert.equal(saved.base_url, 'https://example.org/v1');
+  assert.doesNotMatch(JSON.stringify(saved), /local-test-secret/);
+  const keep = { ...input, key_mode: 'keep', model: 'other', api_key: undefined };
+  await assert.rejects(
+    f.runtime.dispatch({ ...keep, base_url: 'https://example.net/v1' }),
+    /gateway_key_required/,
+  );
+  await f.runtime.dispatch(keep);
+  assert.equal(f.runtime.gateway.config.api_key, 'local-test-secret');
+  const cfg = { op: 'agent configure', prompt: 'speak briefly', timeout: 240, max_tokens: 800 };
+  await f.runtime.dispatch(cfg);
+  await assert.rejects(f.runtime.dispatch({ ...cfg, timeout: 9 }), /invalid_agent_settings/);
+  const runtime = f.restart();
+  const settings = await runtime.dispatch({ op: 'settings' });
+  assert.equal(settings.model.model, 'other');
+  assert.doesNotMatch(JSON.stringify(settings), /local-test-secret/);
+  assert.equal(settings.agent.prompt, cfg.prompt);
+  assert.equal(settings.agent.max_tokens, 800);
+  assert.equal(statSync(runtime.preferences.path).mode & 0o777, 0o600);
+  assert.equal((await runtime.dispatch({ ...input, key_mode: 'none' })).has_key, false);
+});
+
 test('workspace and gateway isolation', async (t) => {
   const { dir, runtime } = fixture(t);
   const { task_id: id } = runtime.queue.submit({ text: 'private prompt' });

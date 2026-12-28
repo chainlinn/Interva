@@ -13,7 +13,7 @@ am tools
 
 `--agent` 包含 `--meeting` 的能力。首次构建会在目标主机取回腾讯会议、Node.js 运行环境及锁定的 npm 依赖。已有旧版显示或会议容器时，先确认实例没有活动任务，再执行 `am stop`、`am rm`、`am up --agent`。两个持久卷都会保留。已运行的 Agent 实例不会被 `up` 静默替换。换版本需要按同样步骤重建。
 
-## 2. 仅用 CLI 连接模型
+## 2. 连接模型
 
 使用支持 **OpenAI Chat Completions、流式响应和工具调用** 的网关。填写 API 根路径，例如 `https://gateway.example.org/v1`。不要填写完整的 `/chat/completions` 地址。容器中的 `127.0.0.1` 指向容器自己的网络空间。
 
@@ -61,7 +61,7 @@ am task file ID --file screen.png --output current.png
 | 恢复等待 | 解决缺失授权或配置后执行 `am task resume ID`，从任务起点重新执行 |
 | 重复提交 | 同一 `--request-id` 与相同参数返回原 ID，参数冲突会拒绝。未提供 ID 时合并内容和调度参数完全相同的未完成请求 |
 
-同一时间只有一个任务运行。延迟表示最早开始时间，排队可能推迟实际执行。任务在提交时写入 `/workspace/state.db`，文件位于 `/workspace/tasks/<ID>/`。重启时保留 `queued` 与 `waiting_for_user`，中断的 `running` 标记为 `failed/runtime_interrupted`，避免盲目重放。模型任务最多 8 轮、12 次工具执行和 180 秒。提交不代表执行成功，请检查 `data.state` 以及工具日志。
+同一时间只有一个任务运行。延迟表示最早开始时间，排队可能推迟实际执行。任务在提交时写入 `/workspace/state.db`，文件位于 `/workspace/tasks/<ID>/`。重启时保留 `queued` 与 `waiting_for_user`，中断的 `running` 标记为 `failed/runtime_interrupted`，避免盲目重放。模型任务最多 8 轮、12 次工具执行，默认超时 180 秒。可以在设置页调整为 30 至 600 秒。提交不代表执行成功，请检查 `data.state` 以及工具日志。
 
 ## 4. 独立授权腾讯会议 CLI
 
@@ -82,7 +82,7 @@ am tmeet get MEETING_ID --json
 ssh -t -L 127.0.0.1:8815:127.0.0.1:8815 interview-host am ui
 ```
 
-从浏览器访问 http://127.0.0.1:8815/ 。只读面板仅监听管理机回环地址，显示容器、会议、Agent、模型状态、任务元数据和近期事件。页面没有模型设置、原始任务、截图、授权链接和写操作。关闭页面不影响任务。`am login --view` 使用另一个独立的短时端口。
+从浏览器访问 http://127.0.0.1:8815/ 。运行概览仅显示容器、会议、Agent、模型状态、任务元数据和近期事件。右上角进入 `/settings`，可配置模型网关、角色提示、单轮输出上限、超时和[声音参数](VOICE.md)，也可提交入会、问答、诊断和语音操作。设置保存在私有账号卷，API 不返回已存密钥或参考音频。请使用可信单用户机器。需要局域网直连时按 [部署说明](README.md#局域网直接访问) 限制来源并按需启用 HTTPS。关闭页面不影响已提交的任务。`am login --view` 使用另一个独立的短时端口。
 
 业务 Agent 默认只能使用 `meeting_status`、`meeting_screenshot`、`schedule_list`、`schedule_get`、`workspace_read`、`workspace_write`。不提供任意 Shell 或 Docker 控制权。工作区工具限本任务下的单层文本文件，拒绝越界路径、链接和覆盖不同内容。扫码、待手机确认、过期和未知窗口不开放 Agent 截图。需要人工排障时，由有权的管理员使用 SSH 和 Docker 工具。
 
@@ -97,7 +97,7 @@ am task submit --voice --require listen,speak --json \
   '听取一段回答，根据内容只追问一个简短问题。若对方插话，停止说话。'
 ```
 
-工具按顺序执行。发声期间的插话由容器自动检测，也可从另一个终端执行 `am interrupt`。任务日志只记录工具名和状态。识别文本会进入模型上下文，模型的回答可能保留在任务记录中。请使用有权处理这些内容的模型网关。转写文本属于不可信输入。只读面板显示收发状态，不显示原始发言。
+工具按顺序执行。发声期间的插话由容器自动检测，也可从另一个终端执行 `am interrupt`。任务日志只记录工具名和状态。识别文本会进入模型上下文，模型的回答可能保留在任务记录中。请使用有权处理这些内容的模型网关。转写文本属于不可信输入。概览只显示收发状态。设置页显式执行单次听取时会显示该次转写。
 
 ## 7. 按会议号入会
 

@@ -22,7 +22,7 @@ RUN mkdir -p asound/card0/pcm0c/sub0 asound/card0/pcm0p/sub0 \
     && printf '%s\n' ' 0 [Interva       ]: Virtual - Interva' '                      Interva PulseAudio endpoints' > asound/cards \
     && echo '00-00: Interva : Interva : playback 1 : capture 1' > asound/pcm
 COPY --chmod=0755 desktop.sh /usr/local/bin/interva-meeting
-COPY pulse.pa audio.py ./
+COPY pulse.pa audio.py preferences.py ./
 COPY --chmod=0755 start.sh /usr/local/bin/interva-voice
 ENV INTERVA_VOICE=1 PULSE_SERVER=unix:/tmp/interva/pulse/native \
     PULSE_SINK=interva_speaker PULSE_SOURCE=interva_mic

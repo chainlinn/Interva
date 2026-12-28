@@ -1,0 +1,17 @@
+[Unit]
+Description=Interva dashboard and settings
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/interva-ui
+ExecStart=/usr/local/bin/am ui $INTERVA_UI_ARGS
+Restart=on-failure
+RestartSec=4
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

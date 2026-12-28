@@ -28,9 +28,26 @@ am audio status --json
 am audio test --json
 ```
 
-- `am status` 和只读面板查询本地状态。`agent.voice.tts_relay` 表示本地套接字存在。`output` 可为 `idle`、`synthesizing`、`playing` 或 `offline`。
+- `am status` 和概览页查询本地状态。`agent.voice.tts_relay` 表示本地套接字存在。`output` 可为 `idle`、`synthesizing`、`playing` 或 `offline`。
 - `am audio status` 还会探测远端，检查 `data.tts_ready`。如为 `false`，先确认宿主服务、HC 连接和远端模型进程。
 - `am audio test` 发送固定的中文测试句，下载合成 WAV 并在本地识别。它不打开虚拟音频设备。`synthesis_ms` 包含转接和下载耗时，`decode_ms` 只统计本地识别，`duration` 单位是秒。检查返回文本是否符合原句。
+
+### 自定义声音与试听
+
+运行 `am ui`，打开 [声音与设置](http://127.0.0.1:8815/settings)。普通模式用模型默认音色，声音设计使用自然语言描述，克隆模式使用一段本人或已明确授权的参考音频。直接录音只在主动点击后申请浏览器麦克风权限，最长 20 秒。浏览器直录需要可信 HTTPS 或 localhost，普通局域网 HTTP 可直接上传音频。上传或录音会在浏览器转为单声道 16 kHz PCM16 WAV。
+
+点击「生成试听」会把当前草稿送给远端 VoxCPM2 并在浏览器播放或下载，不修改保存值，也不会打开会议麦克风。点击「保存声音设置」后，新的发声请求、语音自检与下一次监听使用新配置。切换普通或设计模式不会删除样本，这两种模式不向模型发送样本。移除样本后要再次保存。已保存的参考音频只显示时长。
+
+```sh
+am audio config --json
+am audio set --mode design --style '语气平和，语速适中' --steps 10 --cfg 2
+am audio preview '这是一段试听。' --output preview.wav
+am audio set --mode clone --reference authorized.wav --style ''
+am audio set --listen-timeout 15 --barge-in=true --min-speech 0.22 --min-silence 0.55 --max-speech 20
+am audio set --mode default --remove-reference
+```
+
+CLI 参考样本需为 1 至 20 秒、8 至 96 kHz 的单声道或双声道 PCM WAV，最多 8 MiB。采样步数范围 4 至 20，CFG 范围 1 至 4，默认分别为 10 和 2。克隆模式下每次合成均会把样本发给指定的合成服务。账号卷的 `.interva/voice.json` 包含设置及可选样本，文件权限 0600。该文件与备份均需视作私密数据。角色偏好单独保存在 `.interva/agent.json`。不要把用户音频、密钥或包含个人信息的任务写进公开仓库。
 
 ## 3. 收发语音
 
@@ -50,7 +67,7 @@ am audio test --json
 | `am speak '请介绍一下这个项目。' --style '语气自然，语速适中' --json` | 文本最多 240 字，风格最多 120 字。发送到虚拟麦克风。`played` 只表示本地是否完整播放，无法证明对方听到了声音 |
 | `am interrupt --json` | 从另一终端停止本地播放或丢弃在途的合成结果。远端已接受的计算可能继续执行 |
 
-`listen` 和 `speak` 会使用会议音频，请先确认授权。发声期间也会监听扬声器。检测到对方插话时，容器自动停止发声。若当前没有 `listen` 等待，完成的单条插话转写会在内存保留 15 秒，供下一次 `listen` 取回。普通空闲状态不录音。Agent 默认没有语音工具，按任务授权见 [Agent 指南](AGENT.md)。
+`listen` 和 `speak` 会使用会议音频，请先确认授权。发声期间默认检测对方插话并停止发声。可在高级语音设置关闭自动打断。若当前没有 `listen` 等待，完成的单条插话转写会在内存保留 15 秒，供下一次 `listen` 取回。普通空闲状态不录音。Agent 默认没有语音工具，按任务授权见 [Agent 指南](AGENT.md)。
 
 识别在本机完成。语音合成会将发言文本与风格经 HC 送到 `omni`，生成的文件遵循该服务的保留策略。Agent 调用 `listen` 时，转写文字会进入模型请求。请勿将凭据、未授权的谈话或个人录音用于测试。命令行参数可能留在终端历史中。
 

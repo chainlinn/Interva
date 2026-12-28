@@ -26,6 +26,11 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   meeting status           Inspect the live meeting window and virtual microphone
   mic mute | unmute        Control only the container's virtual microphone
   audio status | test       Inspect voice or test TTS and STT without playback
+  audio config              Inspect saved voice and speech recognition settings
+  audio set [--mode default|design|clone] [--reference PATH | --remove-reference]
+            [--style TEXT] [--steps 10] [--cfg 2] [--listen-timeout 15] [--barge-in=true]
+            [--min-speech 0.22] [--min-silence 0.55] [--max-speech 20]
+  audio preview TEXT --output WAV  Synthesize privately with optional audio set flags
   audio relay               Serve the host-only HC bridge to omni
   speak TEXT [--style STYLE] Send speech to the virtual microphone
   listen [--timeout 15s]    Recognize one utterance from the meeting speaker
@@ -40,7 +45,7 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   task file ID --file NAME --output PATH
   tools | logs                   List tools or recent activity
   tmeet login | status | list | get MEETING_ID
-  ui                             Read-only dashboard on 127.0.0.1:8815
+  ui [--listen IP:PORT] [--allow CIDR] [--hostname NAME] [--tls-cert FILE --tls-key FILE]
   login [--view]          Start WeCom sign-in (terminal or short-lived loopback QR view)
   screenshot --output FILE  Save a new private PNG on the machine running am
   status                  Inspect the default instance
@@ -55,6 +60,7 @@ var validImage = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*(:[0-9]+)?/)*[a-z0-9]
 
 type options struct {
 	agentOptions
+	ui                                    uiOptions
 	command, host, image, confirm, output string
 	meeting, view                         bool
 	json                                  bool
@@ -89,7 +95,13 @@ func parse(args []string) (options, error) {
 		fs.StringVar(&o.image, "image", "", "")
 	case "purge":
 		fs.StringVar(&o.confirm, "confirm", "", "")
-	case "ui", "audio relay":
+	case "ui":
+		fs.StringVar(&o.ui.listen, "listen", dashboardAddress, "")
+		fs.StringVar(&o.ui.allow, "allow", "", "")
+		fs.StringVar(&o.ui.hostname, "hostname", "", "")
+		fs.StringVar(&o.ui.cert, "tls-cert", "", "")
+		fs.StringVar(&o.ui.key, "tls-key", "", "")
+	case "audio relay":
 	default:
 		if !o.defineAgentFlags(fs) {
 			return o, fmt.Errorf("unknown_command")
@@ -106,8 +118,21 @@ func parse(args []string) (options, error) {
 	} else if fs.NArg() != 0 {
 		return o, fmt.Errorf("invalid_arguments")
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if o.command == "audio set" || o.command == "audio preview" {
+			o.voiceDraft.collect(f)
+		}
+		if f.Name == "timeout" {
+			o.timeoutSet = true
+		}
+	})
 	if err := o.validateAgentFlags(); err != nil {
 		return o, err
+	}
+	if o.command == "ui" {
+		if err := o.ui.validate(); err != nil {
+			return o, err
+		}
 	}
 	if o.command == "audio relay" && (o.host != "" || o.json) {
 		return o, fmt.Errorf("relay_local_only")
@@ -246,8 +271,11 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		if o.command == "ui" {
 			return serveDashboard(ctx, o, stderr)
 		}
-		if o.command == "transcribe" || o.command == "speak" || o.command == "listen" || o.command == "audio test" || o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
+		if o.command == "audio preview" || o.command == "transcribe" || o.command == "speak" || o.command == "listen" || o.command == "audio test" || o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
 			timeout = 6 * time.Minute
+			if o.command == "ask" {
+				timeout = 11 * time.Minute
+			}
 		}
 		if o.command == "login" && !o.json {
 			timeout = 5 * time.Minute

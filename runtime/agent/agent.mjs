@@ -8,6 +8,41 @@ import { voiceEnabled, voiceCapabilities } from './voice.mjs';
 
 const prompt = readFileSync(new URL('./AGENTS.md', import.meta.url), 'utf8');
 
+export class AgentPreferences {
+  constructor(home) {
+    this.path = join(home, '.interva', 'agent.json');
+    this.values = { prompt: '', timeout: 180, max_tokens: 1024 };
+    try {
+      this.values = this.validate(JSON.parse(readFileSync(this.path, 'utf8')));
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw new Fault('agent_config_unreadable');
+    }
+  }
+  validate({ prompt, timeout, max_tokens }) {
+    if (
+      typeof prompt !== 'string' ||
+      [...prompt].length > 2000 ||
+      !Number.isInteger(timeout) ||
+      timeout < 30 ||
+      timeout > 600 ||
+      !Number.isInteger(max_tokens) ||
+      max_tokens < 128 ||
+      max_tokens > 4096
+    )
+      throw new Fault('invalid_agent_settings');
+    return { prompt: prompt.trim(), timeout, max_tokens };
+  }
+  save(input) {
+    const values = this.validate(input);
+    const tmp = this.path + '.new';
+    rmSync(tmp, { force: true });
+    writeFileSync(tmp, JSON.stringify(values), { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, this.path);
+    this.values = values;
+    return values;
+  }
+}
+
 export class Gateway {
   constructor(home) {
     const dir = join(home, '.interva');
@@ -48,6 +83,25 @@ export class Gateway {
     this.config = config;
     this.state = 'configured';
   }
+  publicConfig() {
+    return { ...this.status(), base_url: this.config?.base_url || '', has_key: !!this.config?.api_key };
+  }
+  configure({ base_url, model, key_mode, api_key }) {
+    if (key_mode === 'keep') {
+      let normalized;
+      try {
+        normalized = new URL(base_url).href.replace(/\/+$/, '');
+      } catch {
+        throw new Fault('invalid_gateway');
+      }
+      if (!this.config || normalized !== this.config.base_url) throw new Fault('gateway_key_required');
+      api_key = this.config.api_key;
+    } else if (key_mode === 'none') api_key = '';
+    else if (key_mode !== 'replace' || typeof api_key !== 'string' || !api_key.trim())
+      throw new Fault('invalid_key');
+    this.set({ base_url, model, api_key });
+    return this.publicConfig();
+  }
   clear() {
     rmSync(this.path, { force: true });
     this.config = undefined;
@@ -68,6 +122,7 @@ export async function runPi({
   requireTools = [],
   grounded = false,
   audio = false,
+  preferences = {},
 }) {
   const config = gateway.config;
   if (!config) throw new Waiting('model_required');
@@ -80,7 +135,7 @@ export async function runPi({
     reasoning: false,
     input: ['text'],
     contextWindow: 32768,
-    maxTokens: 2048,
+    maxTokens: Math.max(2048, preferences.max_tokens ?? 1024),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: {
       supportsStore: false,
@@ -126,7 +181,9 @@ export async function runPi({
   }));
   const agent = new Agent({
     initialState: {
-      systemPrompt: check ? 'Answer only with OK.' : prompt,
+      systemPrompt: check
+        ? 'Answer only with OK.'
+        : prompt + (preferences.prompt ? '\nOperator preferences:\n' + preferences.prompt : ''),
       model,
       tools,
       thinkingLevel: 'off',
@@ -151,7 +208,7 @@ export async function runPi({
           };
         },
         apiKey: config.api_key || 'interva-local',
-        maxTokens: 1024,
+        maxTokens: preferences.max_tokens ?? 1024,
         maxRetries: 0,
         fetch: (url, params) => fetch(url, { ...params, redirect: 'error' }),
       });

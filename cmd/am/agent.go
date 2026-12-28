@@ -18,9 +18,11 @@ import (
 )
 
 type agentOptions struct {
+	voiceDraft                                       voiceFlags
 	voice, audio                                     bool
 	style, input                                     string
 	listenTimeout                                    time.Duration
+	timeoutSet                                       bool
 	rpc, agent, positional, keyStdin, noKey          bool
 	value, url, model, file, at, requestID, required string
 	delay                                            time.Duration
@@ -28,7 +30,7 @@ type agentOptions struct {
 
 func isVoiceCommand(cmd string) bool {
 	switch cmd {
-	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test", "join", "mic mute", "mic unmute":
+	case "speak", "listen", "interrupt", "transcribe", "audio status", "audio test", "audio config", "audio set", "audio preview", "join", "mic mute", "mic unmute":
 		return true
 	}
 	return false
@@ -40,11 +42,18 @@ func (o *options) defineAgentFlags(fs *flag.FlagSet) bool {
 		fs.BoolVar(&o.audio, "voice", false, "")
 	}
 	switch o.command {
+	case "audio config":
+	case "audio set", "audio preview":
+		o.voiceDraft.register(fs)
+		if o.command == "audio preview" {
+			o.positional = true
+			fs.StringVar(&o.output, "output", "", "")
+		}
 	case "speak":
 		o.positional = true
 		fs.StringVar(&o.style, "style", "", "")
 	case "listen":
-		fs.DurationVar(&o.listenTimeout, "timeout", 15*time.Second, "")
+		fs.DurationVar(&o.listenTimeout, "timeout", 0, "")
 	case "interrupt", "audio status", "audio test", "meeting status", "mic mute", "mic unmute":
 	case "transcribe":
 		fs.StringVar(&o.input, "input", "", "")
@@ -79,6 +88,9 @@ var meetingCode = regexp.MustCompile(`^[0-9]{9,11}$`)
 var groupedCode = regexp.MustCompile(`^[0-9]{3}([- ][0-9]{3}){2}$`)
 
 func (o *options) validateAgentFlags() error {
+	if o.command == "audio preview" && (o.output == "" || o.output == "-") {
+		return errors.New("output_file_required")
+	}
 	if o.command == "join" {
 		if groupedCode.MatchString(o.value) {
 			o.value = strings.NewReplacer("-", "", " ", "").Replace(o.value)
@@ -87,7 +99,7 @@ func (o *options) validateAgentFlags() error {
 			return errors.New("invalid_meeting_code")
 		}
 	}
-	if o.command == "listen" && (o.listenTimeout < time.Second || o.listenTimeout > 60*time.Second || o.listenTimeout%time.Second != 0) {
+	if o.command == "listen" && o.timeoutSet && (o.listenTimeout < time.Second || o.listenTimeout > 60*time.Second || o.listenTimeout%time.Second != 0) {
 		return errors.New("invalid_timeout")
 	}
 	if o.command == "transcribe" && o.input == "" {
@@ -199,10 +211,14 @@ func (n node) agentCommand(o options, id string) (json.RawMessage, error) {
 		req["audio"] = true
 	}
 	switch o.command {
+	case "audio config", "audio set", "audio preview":
+		return n.voiceSettingsCommand(o, id)
 	case "speak":
 		req["text"], req["style"] = o.value, o.style
 	case "listen":
-		req["timeout"] = int(o.listenTimeout / time.Second)
+		if o.timeoutSet {
+			req["timeout"] = int(o.listenTimeout / time.Second)
+		}
 	case "transcribe":
 		f, err := os.Open(o.input)
 		if err != nil {
