@@ -22,6 +22,11 @@ const usage = `Usage: am COMMAND [--host SSH_ALIAS] [--json]
   doctor                  Check host, disk, shared memory, registry and Docker
   host init               Install/start Docker on Debian (root only)
   up [--image REF | --meeting | --agent | --voice]  Start or reuse a runtime
+  interview submit DIR [--request-id KEY]  Import background, PDF and 16 questions
+  interview list | status ID | cancel ID
+  interview report ID [--format md|json] [--output PATH]
+  interview config | configure --input PATH
+  interview control ID --action pause|resume|hint|skip|finish|takeover [--hint TEXT]
   join CODE [--voice] [--after 60s | --at RFC3339] [--request-id ID]  Join muted or start voice dialogue
   talk start | stop | status     Control continuous in-meeting conversation
   meeting status           Inspect the live meeting window and virtual microphone
@@ -61,6 +66,7 @@ var validImage = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*(:[0-9]+)?/)*[a-z0-9]
 
 type options struct {
 	agentOptions
+	interviewFlags
 	ui                                    uiOptions
 	command, host, image, confirm, output string
 	meeting, view                         bool
@@ -71,7 +77,7 @@ func parse(args []string) (options, error) {
 	o := options{command: args[0]}
 	args = args[1:]
 	switch o.command {
-	case "host", "model", "task", "tmeet", "audio", "meeting", "mic", "talk":
+	case "host", "model", "task", "tmeet", "audio", "meeting", "mic", "talk", "interview":
 		if len(args) == 0 {
 			return o, fmt.Errorf("missing_subcommand")
 		}
@@ -104,7 +110,11 @@ func parse(args []string) (options, error) {
 		fs.StringVar(&o.ui.key, "tls-key", "", "")
 	case "audio relay":
 	default:
-		if !o.defineAgentFlags(fs) {
+		if strings.HasPrefix(o.command, "interview ") {
+			if !o.defineInterviewFlags(fs) {
+				return o, fmt.Errorf("unknown_command")
+			}
+		} else if !o.defineAgentFlags(fs) {
 			return o, fmt.Errorf("unknown_command")
 		}
 	}
@@ -127,6 +137,11 @@ func parse(args []string) (options, error) {
 			o.timeoutSet = true
 		}
 	})
+	if strings.HasPrefix(o.command, "interview ") {
+		if err := o.validateInterviewFlags(); err != nil {
+			return o, err
+		}
+	}
 	if err := o.validateAgentFlags(); err != nil {
 		return o, err
 	}
@@ -272,7 +287,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		if o.command == "ui" {
 			return serveDashboard(ctx, o, stderr)
 		}
-		if o.command == "audio preview" || o.command == "transcribe" || o.command == "speak" || o.command == "listen" || o.command == "audio test" || o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
+		if o.command == "interview submit" || o.command == "audio preview" || o.command == "transcribe" || o.command == "speak" || o.command == "listen" || o.command == "audio test" || o.command == "ask" || o.command == "tmeet login" || o.command == "model set" {
 			timeout = 6 * time.Minute
 			if o.command == "ask" {
 				timeout = 11 * time.Minute
@@ -330,7 +345,13 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 			}
 		}
 		if len(r.Data) > 0 {
-			if o.command == "ask" && err == nil {
+			if o.command == "interview report" && o.output == "" && err == nil {
+				var report struct{ Content string }
+				if json.Unmarshal(r.Data, &report) != nil {
+					return 1
+				}
+				fmt.Fprintln(out, report.Content)
+			} else if o.command == "ask" && err == nil {
 				var answer struct{ Result string }
 				if json.Unmarshal(r.Data, &answer) != nil {
 					return 1

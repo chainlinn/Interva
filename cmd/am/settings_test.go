@@ -111,6 +111,23 @@ func TestSettingsAllowlist(t *testing.T) {
 	}
 }
 
+func TestInterviewAPIOnlyMapsExplicitActions(t *testing.T) {
+	for _, op := range []string{"list", "config", "status", "configure", "cancel", "report", "control"} {
+		request, err := webOperation("interview", map[string]any{"action": op, "command": "pause", "hint": "limited", "op": "model clear", "host": "other", "resume": "forbidden", "id": "x"})
+		if err != nil || request["op"] != "interview "+op || request["host"] != nil || request["resume"] != nil {
+			t.Fatal(op, request, err)
+		}
+		if op == "control" && request["action"] != "pause" {
+			t.Fatal(request)
+		}
+	}
+	for _, action := range []string{"submit", "exec", "shell", "model configure", ""} {
+		if _, err := webOperation("interview", map[string]any{"action": action}); err == nil {
+			t.Fatalf("accepted %s", action)
+		}
+	}
+}
+
 func TestVoicePreviewTransport(t *testing.T) {
 	n := node{context.Background(), func(ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
 		if strings.Contains(strings.Join(args, " "), "sensitive") {

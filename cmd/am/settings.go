@@ -25,6 +25,23 @@ func webOperation(path string, input map[string]any) (map[string]any, error) {
 		}
 	}
 	switch path {
+	case "interview":
+		action, _ := input["action"].(string)
+		switch action {
+		case "list", "config":
+		case "status", "cancel":
+			copyKeys("id")
+		case "report":
+			copyKeys("id", "format")
+		case "configure":
+			copyKeys("config")
+		case "control":
+			copyKeys("id", "hint")
+			req["action"] = input["command"]
+		default:
+			return nil, errors.New("unsupported_action")
+		}
+		req["op"] = "interview " + action
 	case "model":
 		req["op"] = "model configure"
 		copyKeys("base_url", "model", "key_mode", "api_key")

@@ -60,6 +60,8 @@ docker run --rm --user 0 --entrypoint /bin/sh \
     apt-get install -qq --no-install-recommends python3-pil python3-zxing-cpp tesseract-ocr tesseract-ocr-chi-sim
     python3 -B /tests/test_observe.py
     python3 -B /agent-tests/test_meeting.py
+    python3 -B /agent-tests/test_mail.py
+    python3 -B /agent-tests/test_interview_desktop.py
     apt-get install -qq --no-install-recommends python3-numpy
     python3 -B /voice/test_audio.py
     sh -n /voice/models.sh
@@ -71,4 +73,19 @@ agent_test="interva-agent-test:$version"
 docker build --target deps --build-arg BASE="$image" --tag "$agent_test" runtime/agent
 docker run --rm --network none --user node --cap-drop ALL --security-opt=no-new-privileges \
     --mount "type=bind,src=$PWD/runtime/agent,dst=/opt/interva/tests,readonly" \
-    "$agent_test" node --test /opt/interva/tests/runtime.test.mjs
+    "$agent_test" /bin/sh -ec 'node --test /opt/interva/tests/*.test.mjs'
+
+# Run the PDF fallback with real distribution packages. No candidate files or
+# vendor clients are included in the build context, and the test has no network.
+pdf_test="interva-pdf-test:$version"
+docker build --build-arg BASE="$agent_test" --tag "$pdf_test" - <<'DOCKER'
+ARG BASE
+FROM ${BASE}
+USER root
+RUN apt-get update -qq && apt-get install -qqy --no-install-recommends python3-pil \
+    fonts-dejavu-core poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
+USER node
+DOCKER
+docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
+    --mount "type=bind,src=$PWD/runtime/agent,dst=/opt/interva/tests,readonly" \
+    "$pdf_test" node /opt/interva/tests/pdf.integration.mjs

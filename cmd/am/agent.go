@@ -196,7 +196,11 @@ var errorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{1,63}$`)
 
 func (n node) rpc(id string, payload map[string]any) (json.RawMessage, error) {
 	data, err := json.Marshal(payload)
-	if err != nil || len(data) > 65536 {
+	limit := 65536
+	if payload["op"] == "interview submit" {
+		limit = 16 << 20
+	}
+	if err != nil || len(data) > limit {
 		return nil, errors.New("invalid_request")
 	}
 	out, err := n.call(n.ctx, bytes.NewReader(data), "docker", "--host", "unix:///var/run/docker.sock", "exec", "-i", id, "interva-ctl")
@@ -231,6 +235,9 @@ func (n node) agentStatus(id string) (*agentStatus, error) {
 }
 
 func (n node) agentCommand(o options, id string) (json.RawMessage, error) {
+	if strings.HasPrefix(o.command, "interview ") {
+		return n.interviewCommand(o, id)
+	}
 	req := map[string]any{"op": o.command}
 	if o.audio {
 		req["audio"] = true

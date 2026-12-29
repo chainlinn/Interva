@@ -6,6 +6,10 @@ Interva 用 `am` 管理独立的 AI 面试终端。人和 Coding Agent 使用同
 
 [Agent 使用指南](AGENT.md) · [发布与实施计划](PLAN.md)
 
+## V0 面试委托
+
+在完成一次性授权与排期配置后，运行 `am interview submit ./candidate --json` 提交背景 Markdown、简历 PDF 和 evaluation 的 16 道主问题，使用返回的 `data.id` 跟踪进度。打开面板的「面试管理」查看任务、日历和报告。排期与面试使用独立模型上下文，真实外联默认关闭。详见 [落地方案、CLI 和验收范围](INTERVIEW.md)。
+
 ## 最短流程
 
 管理机和运行节点使用 Linux amd64。在管理机上下载 [Actions](https://github.com/chainlinn/Interva/actions/workflows/build.yml) 成功运行附带的 `am-linux-amd64`，解压后执行以下命令。也可以用 Go 1.25 或更新版本执行 `go build -o am ./cmd/am` 从源码构建。

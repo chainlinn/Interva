@@ -23,6 +23,9 @@ var dashboard []byte
 //go:embed settings.html
 var settingsPage []byte
 
+//go:embed interviews.html
+var interviewsPage []byte
+
 const dashboardAddress = "127.0.0.1:8815"
 
 type uiOptions struct {
@@ -106,6 +109,11 @@ func (u uiOptions) handler(host string, call runner) http.Handler {
 		}
 		if api {
 			handleSettings(w, r, token, call)
+			return
+		}
+		if r.URL.Path == "/interviews" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(bytes.ReplaceAll(interviewsPage, []byte("__INTERVA_TOKEN__"), []byte(token)))
 			return
 		}
 		if r.URL.Path == "/settings" {

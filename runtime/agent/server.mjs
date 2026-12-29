@@ -9,6 +9,7 @@ import { taskFiles, names, authStatus, schedule, capabilities } from './tools.mj
 import { voice, voiceEnabled, voiceNames } from './voice.mjs';
 import { desktop, runJoin } from './join.mjs';
 import { Conversation } from './dialog.mjs';
+import { Interviews } from './interviews.mjs';
 
 // This runtime owns the queue even if every management connection disappears.
 export class Runtime {
@@ -21,10 +22,11 @@ export class Runtime {
     this.talkStarting = false;
     this.current = null;
     this.testing = false;
+    this.interviews = new Interviews(this, home);
   }
 
   async tick() {
-    if (this.current || this.testing || this.talkStarting) return;
+    if (this.current || this.testing || this.talkStarting || this.interviews.occupied) return;
     const task = this.queue.claim();
     if (!task) return;
     const abort = new AbortController();
@@ -114,6 +116,22 @@ export class Runtime {
   async dispatch(p) {
     const q = this.queue;
     if (!p || typeof p !== 'object') throw new Fault('invalid_request');
+    if (typeof p.op === 'string' && p.op.startsWith('interview ')) return this.interviews.dispatch(p);
+    if (
+      this.interviews.occupied &&
+      [
+        'join',
+        'talk start',
+        'mic unmute',
+        'speak',
+        'listen',
+        'model configure',
+        'model set',
+        'model clear',
+        'model test',
+      ].includes(p.op)
+    )
+      throw new Fault('interview_busy');
     const permitted = voiceEnabled && p.audio === true ? [...names, ...voiceNames] : names;
     if (p.audio === true && !voiceEnabled) throw new Fault('voice_not_enabled');
     switch (p.op) {
@@ -176,7 +194,7 @@ export class Runtime {
         return { ready: true };
       case 'status':
         return {
-          state: this.current ? 'running' : 'idle',
+          state: this.current || this.interviews.occupied ? 'running' : 'idle',
           current_task: this.current?.id || '',
           dialog: voiceEnabled ? this.dialog.status() : undefined,
           ...this.gateway.status(),
@@ -299,9 +317,12 @@ function main() {
       req.setEncoding('utf8');
       for await (const chunk of req) {
         buf += chunk;
-        if (buf.length > 65536) throw new Fault('request_too_large');
+        if (buf.length > 16 * 1024 * 1024) throw new Fault('request_too_large');
       }
-      const result = await runtime.dispatch(JSON.parse(buf));
+      const request = JSON.parse(buf);
+      if (request?.op !== 'interview submit' && Buffer.byteLength(buf) > 65536)
+        throw new Fault('request_too_large');
+      const result = await runtime.dispatch(request);
       res.end(JSON.stringify({ ok: true, data: result }));
     } catch (e) {
       res.end(JSON.stringify({ ok: false, error: e instanceof Fault ? e.message : 'request_failed' }));
@@ -315,11 +336,14 @@ function main() {
       })
     : null;
   const timer = setInterval(() => runtime.tick().catch(() => shutdown(1)), 500);
+  const scheduleTimer = setInterval(() => runtime.interviews.tick().catch(() => shutdown(1)), 1000);
   let exiting = false;
   function shutdown(code) {
     if (exiting) return;
     exiting = true;
     clearInterval(timer);
+    clearInterval(scheduleTimer);
+    runtime.interviews.close();
     if (runtime.current) {
       runtime.queue.finish(runtime.current.id, 'failed', 'runtime_interrupted');
       runtime.current.abort.abort();

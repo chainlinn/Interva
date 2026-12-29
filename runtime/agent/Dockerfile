@@ -9,10 +9,12 @@ RUN npm ci --ignore-scripts --no-audit --no-fund --omit=dev \
 
 FROM ${BASE}
 USER root
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends poppler-utils tesseract-ocr-eng ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=deps /usr/local/bin/node /usr/local/bin/node
 COPY --from=deps /usr/local/bin/tmeet /usr/local/bin/tmeet
 COPY --from=deps /opt/interva/node_modules /opt/interva/node_modules
-COPY *.mjs AGENTS.md capture.py meeting.py /opt/interva/
+COPY *.mjs AGENTS.md capture.py meeting.py interview_desktop.py mail_bridge.py /opt/interva/
 COPY --chmod=0755 ctl.sh /usr/local/bin/interva-ctl
 ENV NODE_NO_WARNINGS=1 TMEET_CLI_CONFIG_DIR=/home/meeting/.tmeet TMEET_CLI_DATA_DIR=/home/meeting/.tmeet/data
 LABEL io.interva.agent="pi-v1"

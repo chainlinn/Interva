@@ -14,3 +14,16 @@
 !join.mjs
 !meeting.py
 !server.mjs
+!booking.mjs
+!evidence.mjs
+!intake.mjs
+!interview-config.mjs
+!interview-room.mjs
+!interview-scheduler.mjs
+!interview-store.mjs
+!interviewer.mjs
+!interviews.mjs
+!mail.mjs
+!scheduler.mjs
+!interview_desktop.py
+!mail_bridge.py
