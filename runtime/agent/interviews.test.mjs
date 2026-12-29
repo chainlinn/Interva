@@ -232,6 +232,54 @@ test('default is offline, no implicit send after enabling, retries deduplicate a
   assert.equal(x.mail.length, 1);
 });
 
+const relayId = (id) => id.replace(/^</, '<0123456789abCDef+');
+
+test('relay-prefixed invite and proposal references survive restart and confirm once', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const { id } = await x.request(bundle());
+  await x.tick(2);
+  const invite = relayId(x.mail[0].messageId);
+  const reply = x.reply('one', '明天下午有空', invite);
+  reply.id = '<0123456789abcdef+iv.sender@example.org>';
+  reply.references = [invite];
+  await x.tick(2);
+  assert.equal((await x.status(id)).state, 'proposed');
+  assert.equal(x.mail[1].inReplyTo, reply.id);
+  x.restart();
+  const proposal = relayId(x.mail[1].messageId);
+  const confirmation = x.reply('one', '确认', proposal);
+  confirmation.references = [invite, proposal];
+  x.inbox.push(confirmation);
+  await x.tick(4);
+  assert.equal((await x.status(id)).state, 'scheduled');
+  assert.equal(x.created.length, 1);
+});
+
+test('relay aliases require a known full ID, one job and the matching sender', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const a = await x.request(bundle());
+  const b = await x.request(bundle('two'));
+  await x.tick(2);
+  const [first, second] = x.mail.map((m) => m.messageId);
+  const alias = relayId(first);
+  x.reply('two', '有空', alias);
+  x.reply('one', '有空', alias.replace('@example.org', '@other.example.org'));
+  x.reply('one', '有空', alias.replace('<0', '<z'));
+  x.reply('one', '有空', alias.replace('<0', '<'));
+  x.reply('one', '有空', relayId(alias));
+  x.reply('one', '有空', first).references = [relayId(second)];
+  await x.tick(2);
+  assert.equal(x.agents.length, 0);
+  assert.equal((await x.status(a.id)).state, 'awaiting_reply');
+  assert.equal((await x.status(b.id)).state, 'awaiting_reply');
+  x.reply('one', '有空', '').references = [alias];
+  await x.tick(2);
+  assert.equal((await x.status(a.id)).state, 'proposed');
+  assert.equal((await x.status(b.id)).state, 'awaiting_reply');
+});
+
 test('two candidates, concurrent availability, spoof, duplicate and late replies', async (t) => {
   const x = fixture(t);
   await x.setup();

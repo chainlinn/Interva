@@ -168,11 +168,13 @@ export class InterviewStore {
   ingest(account, { cursor, messages }) {
     this.queue.transaction(() => {
       for (const msg of messages) {
-        const refs = [
-          ...new Set([msg.inReplyTo, ...(msg.references ?? []).slice().reverse()].filter(Boolean)),
-        ];
+        // Some relays prepend a hex tag to our outbound Message-ID. Resolve only
+        // references, keeping the sender's own ID intact for replies and deduplication.
+        const refs = [msg.inReplyTo, ...(msg.references ?? []).slice().reverse()]
+          .filter(Boolean)
+          .map((id) => id.replace(/^<[0-9a-fA-F]{16}\+(?=iv\.)/, '<'));
         const lookup = this.db.prepare('SELECT job,data FROM interview_mail WHERE id=?');
-        const links = refs.map((id) => ({ id, row: lookup.get(id) })).filter((x) => x.row);
+        const links = [...new Set(refs)].map((id) => ({ id, row: lookup.get(id) })).filter((x) => x.row);
         if (!links.length || new Set(links.map((x) => x.row.job)).size !== 1) continue;
         const { id: ref, row } = links[0];
         const j = this.get(row.job);
