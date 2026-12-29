@@ -76,6 +76,9 @@ export class Interviews {
         this.store.save(j, 'notification_unknown');
         continue;
       }
+      if (j.pending && !sending && this.scheduler.canReconcile(j) &&
+          (j.state === 'booking' || (j.state === 'review' && j.reason === 'meeting_outcome_unknown')) &&
+          (j.readAttempts ?? 0) < 3) continue;
       if (j.pending || sending || openStates.has(j.state)) {
         this.scheduler.review(
           j,
@@ -196,10 +199,7 @@ export class Interviews {
       if (j.pending && j.providerId && j.pendingSpec && j.pendingSpec.start > this.now()) {
         this.locks.add(j.id);
         try {
-          const spec = j.pendingSpec;
-          const verified = await this.deps.reconcileMeeting(j.providerId, spec, this.abort.signal);
-          this.scheduler.completeBooking(j, verified, { start: spec.start, end: spec.end }, spec.revision);
-          this.store.event(j, 'meeting_reconciled');
+          await this.scheduler.reconcile(j, this.abort.signal);
           return this.store.summary(j);
         } finally {
           this.locks.delete(j.id);
@@ -325,8 +325,12 @@ export class Interviews {
               this.store.save(j, 'preflight_passed');
             }
           }
+          if (j.state === 'review' && j.reason === 'meeting_outcome_unknown' && !j.readAttempts)
+            this.scheduler.scheduleReconciliation(j);
           if (j.state === 'booking') {
+            if (j.pending && (j.readAfter > this.now() || this.syncError)) return;
             await this.sync(true);
+            if (j.pending && this.syncError) return;
             if (this.syncError) throw new Fault('mail_sync_unavailable');
           }
           await this.scheduler.advance(j, this.abort.signal);

@@ -341,6 +341,49 @@ test('对账拒绝 ID、标题、轮次、时段、场次类型、权限及设�
   assert.ok(t.commands().every((cmd) => cmd === 'meeting get'));
 });
 
+test('企业短链仅接受腾讯会议下的一层合法租户名，仍须回读同一会议', async (t) => {
+  const url = 'https://test-team.meeting.tencent.com/dm/Example_01';
+  t.replies.push(saved({ join_url: url }), saved({ join_url: url }));
+  assert.deepEqual(await reconcileMeeting(meeting.id, expected), { ...meeting, url });
+  for (const host of ['-team', 'team-', 'bad.test', 'a'.repeat(64), 'a@team', 'a:80', 'team_1']) {
+    t.replies.push(saved({ join_url: 'https://' + host + '.meeting.tencent.com/dm/Example_01' }));
+    await assert.rejects(reconcileMeeting(meeting.id, expected), hasReceipt);
+  }
+  assert.equal(t.calls.length, 9);
+});
+
+test('回执省略口令时日历、ID、短链和会议号四处一致才能恢复', async (t) => {
+  const url = 'https://team.meeting.tencent.com/dm/ExternalTest';
+  const row = (patch = {}) => saved({
+    time_zone: expected.timezone,
+    password: undefined,
+    join_url: url,
+    join_meeting_role: undefined,
+    ...patch,
+  });
+  const calendar = row({ join_meeting_role: '创建者', settings: { allow_multi_device: false } });
+  t.replies.push(row(), calendar, row(), row());
+  assert.deepEqual(await reconcileMeeting(meeting.id, expected), { ...meeting, url });
+  assert.deepEqual(t.calls.map(({ args }) => args[2]), [
+    '--meeting-id', '--show-all-sub', '--meeting-link', '--meeting-code',
+  ]);
+  for (const patch of [
+    { meeting_id: other }, { subject: undefined }, { meeting_code: '999999999' },
+    { start_time: start + 1000 }, { time_zone: 'UTC' }, { join_url: meeting.url },
+    { password: '123456' }, { has_password: true }, { enable_enroll: true },
+    { disable_invitation: 1 }, { status: '已取消' },
+    ...[{ auto_record_type: 'cloud' }, { auto_asr: true }, { auto_in_waiting_room: true },
+      { only_allow_enterprise_user_join: true }, { only_enterprise_user_allowed: true },
+      { only_user_join_type: undefined }].map((s) => ({ settings: { ...settings, ...s } })),
+  ]) {
+    t.replies.push(row(), calendar, row(), row(patch));
+    await assert.rejects(reconcileMeeting(meeting.id, expected), hasReceipt);
+  }
+  t.replies.push(row(), calendar, row({ subject: undefined }));
+  await assert.rejects(reconcileMeeting(meeting.id, expected), hasReceipt);
+  assert.ok(t.commands().every((cmd) => ['meeting get', 'meeting list'].includes(cmd)));
+});
+
 test('对账遇到权限拒绝或中止不重试，不写入', async (t) => {
   t.replies.push(Object.assign(new Error('secret'), { stderr: JSON.stringify({ ok: false, code: 9042 }) }));
   await assert.rejects(reconcileMeeting(meeting.id, expected), hasReceipt);

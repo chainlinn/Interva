@@ -201,7 +201,11 @@ function restricted(row) {
   const { password, has_password, settings } = row;
   return (
     (password !== undefined && password !== '') ||
-    has_password ||
+    (has_password !== undefined && has_password !== false) ||
+    row.enable_enroll ||
+    row.disable_invitation ||
+    settings?.only_allow_enterprise_user_join ||
+    settings?.only_enterprise_user_allowed ||
     settings?.password ||
     settings?.auto_in_waiting_room ||
     settings?.auto_asr ||
@@ -214,33 +218,53 @@ function safeSettings(row) {
   return row.settings?.only_user_join_type !== undefined && !restricted(row);
 }
 
-// cmd/meeting/resolve.go: look up the short link through tmeet, never fetch an arbitrary URL.
-async function verifyLink(row, signal, ownerRow = row, reconcile = false) {
+function interviewSettings(row) {
+  return (
+    safeSettings(row) &&
+    row.settings.auto_record_type === 'none' &&
+    row.settings.auto_asr === false &&
+    row.settings.auto_in_waiting_room === false
+  );
+}
+
+// The tenant label is a single DNS label. Resolve the link via tmeet, never HTTP.
+const shortLink = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)?meeting\.tencent\.com\/dm\/[A-Za-z0-9_-]{1,128}$/;
+const passwordless = (item) => item.password === '' || item.has_password === false;
+
+function agrees(row, item, complete = false) {
+  const match = (key) => (!complete && item[key] === undefined) || item[key] === row[key];
+  const time = (key) => (!complete && item[key] === undefined) || millis(item[key]) === millis(row[key]);
+  return (
+    row.meeting_id === item.meeting_id && !restricted(item) &&
+    match('meeting_code') && match('join_url') &&
+    ((!complete && row.subject === undefined) || match('subject')) &&
+    time('start_time') && time('end_time') &&
+    ((!complete && item.status === undefined) || pending(item.status)) &&
+    ((!complete && item.meeting_type === undefined) || ordinary(item)) &&
+    (item.join_meeting_role === undefined || creator(item.join_meeting_role))
+  );
+}
+
+// v1.1.5 create.go sends an empty password. Some tenants omit both password
+// fields on all reads. Only reconcile a known Interva receipt in that case.
+async function verifyLink(row, signal, ownerRow = row, spec = null) {
   const { meeting_id: id, meeting_code: code, join_url: url } = row;
-  if (typeof url !== 'string' || !/^https:\/\/meeting\.tencent\.com\/dm\/[A-Za-z0-9_-]{1,128}$/.test(url))
-    throw new Fault(unknown);
+  if (typeof url !== 'string' || !shortLink.test(url)) throw new Fault(unknown);
   const lookup = single(await request(['meeting', 'get', '--meeting-link', url], signal));
-  // v1.1.5 create.go sends an empty password by default. get.go does not define
-  // omitted password semantics. A successful short-URL lookup alone is not proof.
-  const passwordless = (item) => item.password === '' || item.has_password === false;
-  if (reconcile && ownerRow === row && !passwordless(row) && !passwordless(lookup) && !restricted(lookup))
+  if (!agrees(row, lookup)) throw new Fault(unknown);
+  if (spec && ownerRow === row && !passwordless(row) && !passwordless(lookup))
     ownerRow = await requireOwner(row, signal, true);
-  for (const item of [lookup, ownerRow]) {
+  if (!agrees(row, ownerRow)) throw new Fault(unknown);
+  if (![row, ownerRow, lookup].some(passwordless)) {
     if (
-      item.meeting_id !== id ||
-      restricted(item) ||
-      (item.meeting_code !== undefined && item.meeting_code !== code) ||
-      (item.status !== undefined && !pending(item.status)) ||
-      (item.join_url !== undefined && item.join_url !== url) ||
-      (item.subject !== undefined && row.subject !== undefined && item.subject !== row.subject) ||
-      (item.start_time !== undefined && millis(item.start_time) !== millis(row.start_time)) ||
-      (item.end_time !== undefined && millis(item.end_time) !== millis(row.end_time)) ||
-      (item.meeting_type !== undefined && !ordinary(item)) ||
-      (item.join_meeting_role !== undefined && !creator(item.join_meeting_role))
-    )
+      !spec || !creator(ownerRow.join_meeting_role) ||
+      !agrees(row, ownerRow, true) || !agrees(row, lookup, true) ||
+      !interviewSettings(lookup) || row.time_zone !== spec.timezone || lookup.time_zone !== spec.timezone
+    ) throw new Fault(unknown);
+    const byCode = single(await request(['meeting', 'get', '--meeting-code', code], signal));
+    if (!agrees(row, byCode, true) || !interviewSettings(byCode) || byCode.time_zone !== spec.timezone)
       throw new Fault(unknown);
   }
-  if (![row, ownerRow, lookup].some(passwordless)) throw new Fault(unknown);
   return { id, code, url };
 }
 
@@ -348,14 +372,11 @@ export async function reconcileMeeting(id, spec, signal) {
           !meetingCode(row.meeting_code) ||
           millis(row.start_time) !== start ||
           millis(row.end_time) !== end ||
-          !safeSettings(row) ||
-          row.settings.auto_record_type !== 'none' ||
-          row.settings.auto_asr !== false ||
-          row.settings.auto_in_waiting_room !== false
+          !interviewSettings(row)
         )
           throw uncertain(id);
         const ownerRow = await requireOwner(row, signal);
-        return await verifyLink(row, signal, ownerRow, true);
+        return await verifyLink(row, signal, ownerRow, spec);
       } catch (error) {
         if (attempt || signal?.aborted || ![invalid, 'meeting_query_failed'].includes(error.message))
           throw error;

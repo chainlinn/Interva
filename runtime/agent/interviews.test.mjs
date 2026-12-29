@@ -567,8 +567,67 @@ test('server restart with an in-flight write fails closed; known ID is reconcile
   await x.tick(2);
   x.restart();
   const before = await x.status(id);
-  assert.equal(before.state, 'review');
+  assert.equal(before.state, 'booking');
   assert.doesNotMatch(JSON.stringify(before), /1234567890000/);
+  await x.tick(3);
+  const after = await x.status(id);
+  assert.equal(after.state, 'scheduled');
+  assert.equal(after.events.filter((e) => e.type === 'meeting_reconciled').length, 1);
+  assert.equal(x.mail.filter((m) => m.to === config.organizer_email).length, 0);
+  assert.equal(x.mail.filter((m) => m.body.includes('/dm/demo')).length, 1);
+  assert.equal(x.created.length, 1);
+});
+
+test('legacy review recovers after restart with automation enabled, only once', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const { id } = await x.request(bundle());
+  await x.tick(2);
+  x.sparse = true;
+  x.reply('one', '确认');
+  await x.tick(2);
+  x.svc.scheduler.review(x.svc.store.get(id), 'meeting_outcome_unknown');
+  await x.request({ op: 'interview configure', config: { enabled: false } });
+  x.restart();
+  await x.tick(5);
+  assert.equal((await x.status(id)).state, 'review');
+  assert.equal(x.mail.length, 1);
+  await x.setup();
+  await x.tick(4);
+  x.restart();
+  await x.tick(3);
+  assert.equal(x.created.length, 1);
+  assert.equal(x.mail.length, 2);
+  assert.equal(x.mail[1].to, 'one@example.org');
+  assert.equal((await x.status(id)).state, 'scheduled');
+});
+
+test('failed checks stay read-only with bounded backoff across restart, then explicit recovery', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const { id } = await x.request(bundle());
+  await x.tick(2);
+  x.sparse = true;
+  x.reply('one', '确认');
+  await x.tick(2);
+  let reads = 0;
+  const fail = async () => {
+    reads++;
+    throw new Fault('meeting_outcome_unknown');
+  };
+  x.svc.scheduler.deps.reconcileMeeting = fail;
+  await x.tick(3);
+  assert.equal(reads, 1);
+  x.restart();
+  x.svc.scheduler.deps.reconcileMeeting = fail;
+  await x.tick(40);
+  assert.equal(reads, 3);
+  assert.equal((await x.status(id)).state, 'review');
+  assert.equal(x.mail.filter((m) => m.to === config.organizer_email).length, 1);
+  assert.equal(x.mail.filter((m) => m.body.includes('/dm/demo')).length, 0);
+  x.restart();
+  await x.tick(4);
+  assert.equal((await x.status(id)).state, 'review');
   await x.request({ op: 'interview control', id, action: 'resume' });
   await x.tick(3);
   assert.equal(x.created.length, 1);

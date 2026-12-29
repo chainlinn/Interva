@@ -286,7 +286,39 @@ export class Scheduler {
     j.state = 'awaiting_reply';
     this.queue(j, 'clarify', `clarify:${msg.id}`, [], decision.draft);
   }
+  canReconcile(j) {
+    const s = j.pendingSpec;
+    return (
+      ['create', 'update'].includes(j.pending) && !j.cancelRequested &&
+      /^[0-9]{13,24}$/.test(j.providerId ?? '') &&
+      s?.id === j.id && s.revision === j.revision + 1 &&
+      s.start === j.hold?.start && s.end === j.hold?.end && s.start > this.now() &&
+      (j.pending === 'create' ? !j.meeting : j.providerId === j.meeting?.id)
+    );
+  }
+  // Pending writes are never submitted again. Persist the retry budget across restarts.
+  scheduleReconciliation(j) {
+    if (!this.canReconcile(j) || (j.readAttempts ?? 0) >= 3) return false;
+    j.state = 'booking';
+    j.reason = '';
+    this.store.save(j, 'meeting_reconciliation_pending');
+    return true;
+  }
+  async reconcile(j, signal) {
+    if (!this.canReconcile(j)) throw new Fault('meeting_outcome_unknown');
+    const spec = j.pendingSpec;
+    j.readAttempts = (j.readAttempts ?? 0) + 1;
+    j.readAfter = this.now() + 5000 * j.readAttempts;
+    this.store.save(j, 'meeting_reconciliation_read');
+    const verified = await this.deps.reconcileMeeting(j.providerId, spec, signal);
+    if (signal.aborted || !this.canReconcile(j) || verified?.id !== j.providerId)
+      throw new Fault('meeting_outcome_unknown');
+    j.outbox = j.outbox.filter((m) => m.key !== 'review:' + j.revision + ':meeting_outcome_unknown');
+    this.completeBooking(j, verified, { start: spec.start, end: spec.end }, spec.revision);
+    this.store.event(j, 'meeting_reconciled');
+  }
   async book(j, signal) {
+    if (j.pending) throw new Fault('meeting_outcome_unknown');
     const h = j.hold;
     if (!h || this.now() >= h.until) {
       this.expireHold(j);
@@ -327,6 +359,8 @@ export class Scheduler {
   completeBooking(j, meeting, slot, revision) {
     delete j.pendingSpec;
     delete j.providerId;
+    delete j.readAttempts;
+    delete j.readAfter;
     j.joinNumber = String(randomInt(1000, 10000));
     j.meeting = meeting;
     j.slot = slot;
@@ -371,6 +405,10 @@ export class Scheduler {
   }
   async advance(j, signal) {
     const n = this.now();
+    if (j.pending && j.state === 'booking') {
+      if ((j.readAttempts ?? 0) >= 3) return this.review(j, 'meeting_outcome_unknown');
+      return this.reconcile(j, signal);
+    }
     if (j.cancelRequested && j.state !== 'review') return this.cancel(j, signal);
     if (j.hold && j.hold.until <= n && !j.pending && j.state !== 'review') this.expireHold(j);
     const keep = (m) =>
@@ -447,7 +485,9 @@ export class Scheduler {
   handleFailure(j, e) {
     const reason = safeReason(e);
     if (j.pending && /^[0-9]{13,24}$/.test(e?.providerId)) j.providerId = e.providerId;
-    if (j.pending && reason !== 'meeting_outcome_unknown' && e instanceof Fault) delete j.pending;
+    if (j.pending && j.providerId && this.scheduleReconciliation(j)) return;
+    if (j.pending && !j.providerId && reason !== 'meeting_outcome_unknown' && e instanceof Fault)
+      delete j.pending;
     this.review(j, j.pending ? 'meeting_outcome_unknown' : reason);
   }
 }
