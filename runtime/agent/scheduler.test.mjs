@@ -67,6 +67,15 @@ test('仅接受针对有效待确认时间的明确肯定，不把已预约时�
   for (const text of [
     '确认',
     '确认参加。',
+    '好的',
+    '可以',
+    '可以的啊',
+    '合适的啊',
+    '好呀，就这样吧',
+    '行，没问题',
+    'OK',
+    '嗯嗯，到时候见',
+    '收到，我准时参加',
     '您好，我会准时参加面试，谢谢！',
     '这个时间可以',
     '我确认按这个时间参加面试',
@@ -75,8 +84,10 @@ test('仅接受针对有效待确认时间的明确肯定，不把已预约时�
   }
   for (const text of [
     '收到',
-    '好的',
-    '可以',
+    '可以，不过我要先和领导请假',
+    '不太合适',
+    '要是能早点就可以',
+    '能不能晚一点？',
     '大概可以',
     '确认吗？',
     '先确认一下',
@@ -94,6 +105,12 @@ test('仅接受针对有效待确认时间的明确肯定，不把已预约时�
     assert.equal((await interpret('确认', 'confirm', [], options)).intent, 'clarify');
   }
   assert.equal((await interpret('确认', 'confirm', [span('03:00', '03:30')])).intent, 'clarify');
+  for (const [preferred, expected] of [['2026-03-02T10:00', 'confirm'], ['2026-03-02T11:00', 'clarify']]) {
+    const result = await interpret('今天上午十点我准时参加', null, [], {
+      ask: async () => ({ intent: 'confirm', preferred, windows: [] }),
+    });
+    assert.equal(result.intent, expected);
+  }
 });
 
 test('改期、放弃、人工、无关回复分别处理，空时间不能默认放宽到整个周期', async () => {

@@ -1,21 +1,50 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import { Fault } from './queue.mjs';
-import { renderMail } from './mail.mjs';
+import { renderMail, templates } from './mail.mjs';
 import { findSlots, interpretReply } from './scheduler.mjs';
 import { terminalInterview, safeReason, overlap, minute, hour } from './interview-store.mjs';
 
 function format(slot, timezone) {
   if (!slot) return '';
-  const fmt = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
+  const date = new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, month: 'long', day: 'numeric' });
+  const week = new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, weekday: 'short' });
+  const clock = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
-  return fmt.formatRange(slot.start, slot.end);
+  return date.format(slot.start) + '（' + week.format(slot.start) + '）' + clock.format(slot.start) + '–' + clock.format(slot.end);
+}
+
+// Rank only times that passed calendar, buffer and working-hours checks.
+function choose(slots, zone, now, preferred) {
+  const local = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  let best, score = Infinity;
+  for (const slot of slots) {
+    const [h, m] = local.format(slot.start).split(':').map(Number);
+    const start = h + m / 60, end = start + (slot.end - slot.start) / hour;
+    const lunch = start < 13 && end > 12;
+    const evening = end > 18;
+    const distance = (slot.start - now) / hour;
+    const rank = preferred
+      ? Math.abs(slot.start - preferred) / minute
+      : distance + (distance < 3 ? 24 : 0) + (lunch || evening ? 24 : 0) +
+        (m === 0 ? 0 : m === 30 ? 3 : 6) + (h === 10 || h === 16 ? -2 : 0);
+    if (rank < score) {
+      best = slot;
+      score = rank;
+    }
+  }
+  return best;
+}
+
+// Drafts are limited to the negotiation. Only the server inserts the verified time.
+function wording(draft, kind, slot) {
+  if (!draft || draft.length > 120 || !['propose', 'clarify'].includes(kind)) return '';
+  const parts = draft.split('{slot}');
+  if (parts.length !== (kind === 'propose' ? 2 : 1)) return '';
+  if (/[{}<>@#\d\r\n:/]|[一二三四五六七八九十两半]点|今天|明天|后天|星期|周[一二三四五六日天]|上午|下午|晚上|已安排|预约成功|已预约|已确定|验证码|密码|链接|转账|会议号|账号|邮箱|https?|www\./iu.test(parts.join(''))) return '';
+  return parts.join(slot);
 }
 
 // Scheduler owns mailing and appointments. No function in this module reads
@@ -31,20 +60,22 @@ export class Scheduler {
   policy(j) {
     return { ...this.config, timezone: j.zone, duration_minutes: j.duration };
   }
-  queue(j, kind, key = kind, options = []) {
+  queue(j, kind, key = kind, options = [], draft = '') {
     if (j.sent.includes(key) || j.outbox.some((x) => x.key === key)) return;
     const c = this.config;
     const internal = ['report', 'review'].includes(kind);
-    const slot = kind === 'propose' ? j.hold : j.slot;
+    const slot = ['invite', 'propose', 'alternatives'].includes(kind) ? j.hold : j.slot;
+    const timezone = j.zone === 'Asia/Shanghai' ? '北京时间' : j.zone;
+    const display = (s) => s ? timezone + ' ' + format(s, j.zone) : '';
     const { subject, body } = renderMail(
       kind,
       {
         name: j.name,
         title: j.title,
-        slot: format(slot, j.zone),
-        timezone: j.zone,
+        slot: ['invite', 'propose'].includes(kind) ? display(slot) : format(slot, j.zone),
+        timezone,
         duration: String(j.duration),
-        options: options.map((s) => format(s, j.zone)).join('\n'),
+        options: options.map(display).join('\n'),
         reason: j.reason,
         meeting_code: j.meeting?.code || '',
         join_url: j.meeting?.url || '',
@@ -59,6 +90,15 @@ export class Scheduler {
           j.joinNumber +
           '。进会并同意转写后，请向面试官逐位读出这个编号。无需提供任何登录密码或短信验证码。'
         : '';
+    let natural = '';
+    if (c.templates[kind] === templates[kind]) {
+      natural = wording(draft, kind, display(slot));
+      if (!natural && key.startsWith('reconfirm:')) {
+        const note = wording(draft, 'clarify', '');
+        if (note) natural = note + '\n\n刚才提议的时间是' + display(slot) + '。';
+      }
+    }
+    const thread = internal ? [] : (j.references ?? []);
     j.outbox.push({
       kind,
       key,
@@ -67,8 +107,9 @@ export class Scheduler {
       internal,
       to: internal ? c.organizer_email : j.email,
       subject,
-      body: body + footer,
-      parent: internal ? '' : j.replyTo || j.lastMessage || '',
+      body: (natural || body) + footer,
+      parent: internal ? '' : thread.at(-1) || j.replyTo || j.lastMessage || '',
+      references: thread,
       attempts: 0,
       at: this.now(),
     });
@@ -110,7 +151,10 @@ export class Scheduler {
     try {
       result = await this.deps.sendMail(
         this.config.mail,
-        { to: item.to, subject: item.subject, body: item.body, messageId: item.id, inReplyTo: item.parent },
+        {
+          to: item.to, subject: item.subject, body: item.body, messageId: item.id,
+          inReplyTo: item.parent, references: item.references,
+        },
         signal,
       );
     } catch {
@@ -136,7 +180,7 @@ export class Scheduler {
     }
     this.review(j, item.failure);
   }
-  async availability(j, windows, signal) {
+  async availability(j, signal) {
     const c = this.policy(j);
     const now = this.now();
     const remote = await this.deps.busyMeetings(
@@ -147,30 +191,32 @@ export class Scheduler {
     const busy = [...remote.filter((x) => x.id !== j.meeting?.id || !j.meeting), ...this.store.busy(j)];
     if (j.slot) busy.push(j.slot);
     const config = { ...c, lead_minutes: Math.max(6, c.lead_minutes) };
-    return {
-      slots: findSlots({ windows, busy, now, config }),
-      alternatives: () => findSlots({ windows: [], busy, now, config }),
+    return (windows, preferred) => {
+      const slots = findSlots({ windows, busy, now, config, allStarts: true });
+      return choose(slots, j.zone, now, preferred);
     };
   }
-  async propose(j, windows, signal) {
-    const { slots, alternatives } = await this.availability(j, windows, signal);
+  async propose(j, decision, signal, initial = false) {
+    const available = await this.availability(j, signal);
     if (j.cancelRequested) return;
+    const { windows, preferred, draft } = decision;
+    const match = available(windows, preferred);
+    const slot = match ?? available([], preferred ?? windows[0]?.start);
+    if (!slot) return this.review(j, 'no_available_slot');
     j.outbox = j.outbox.filter(
       (m) => !['propose', 'alternatives', 'clarify', 'followup', 'reminder'].includes(m.kind),
     );
-    delete j.hold;
-    if (slots.length) {
-      this.store.reserve(j, slots[0], this.policy(j));
-      this.queue(j, 'propose', `proposal:${j.replyTo}`);
-    } else {
-      const choices = alternatives();
-      if (!choices.length) {
-        this.review(j, 'no_available_slot');
-        return;
+    this.store.reserve(j, slot, this.policy(j), () => {
+      j.preferences = { windows, preferred };
+      if (initial) {
+        j.state = 'inviting';
+        this.queue(j, 'invite');
+        this.store.event(j, 'invite_queued');
+      } else {
+        const kind = match ? 'propose' : 'alternatives';
+        this.queue(j, kind, kind + ':' + j.replyTo, [slot], match ? draft : '');
       }
-      j.state = 'awaiting_reply';
-      this.queue(j, 'alternatives', `alternatives:${j.replyTo}`, choices);
-    }
+    });
   }
   async interpret(j, msg, signal) {
     const inTime = j.hold && j.hold.until > this.now() && j.hold.message === msg.ref;
@@ -181,11 +227,12 @@ export class Scheduler {
       timezone: j.zone,
       proposal,
       booked: j.slot ?? null,
+      history: j.history,
+      policy: this.policy(j),
       ask: this.ask,
       signal,
     });
     if (j.cancelRequested) return;
-    j.replyTo = msg.id;
     const originalInvite =
       !j.slot && !j.hold && ['invite', 'followup', 'clarify', 'alternatives'].includes(msg.kind);
     if (msg.ref !== j.lastMessage && !inTime && !originalInvite) {
@@ -194,16 +241,19 @@ export class Scheduler {
         this.review(j, 'stale_change_request');
       return;
     }
+    if (decision.intent === 'ignore') return;
+    j.replyTo = msg.id;
+    const refs = (j.references ?? []).map((id) => id === msg.ref ? msg.wireRef ?? id : id);
+    j.references = [...new Set([...refs, msg.wireRef ?? msg.ref, msg.id])].slice(-12);
+    this.store.remember(j, 'candidate', msg.text, msg.receivedAt);
     if (decision.intent === 'clarify') {
       j.clarifications = (j.clarifications ?? 0) + 1;
       if (j.clarifications > 2) {
         this.review(j, 'clarification_limit');
         return;
       }
-    } else if (decision.intent !== 'ignore') j.clarifications = 0;
+    } else j.clarifications = 0;
     switch (decision.intent) {
-      case 'ignore':
-        return;
       case 'human':
         this.review(j, 'candidate_requests_human');
         return;
@@ -218,7 +268,7 @@ export class Scheduler {
         break;
       case 'reschedule':
       case 'availability':
-        await this.propose(j, decision.windows, signal);
+        await this.propose(j, decision, signal);
         return;
     }
     if (j.slot && !j.hold) {
@@ -229,12 +279,12 @@ export class Scheduler {
     }
     if (inTime && j.hold.until > this.now()) {
       j.state = 'proposed';
-      this.queue(j, 'propose', `reconfirm:${msg.id}`);
+      this.queue(j, 'propose', `reconfirm:${msg.id}`, [], decision.draft);
       return;
     }
     if (j.hold) delete j.hold;
     j.state = 'awaiting_reply';
-    this.queue(j, 'clarify', `clarify:${msg.id}`);
+    this.queue(j, 'clarify', `clarify:${msg.id}`, [], decision.draft);
   }
   async book(j, signal) {
     const h = j.hold;
@@ -254,7 +304,7 @@ export class Scheduler {
         overlap(h, b, gap),
       )
     ) {
-      await this.propose(j, [], signal);
+      await this.propose(j, j.preferences ?? { windows: [] }, signal);
       return;
     }
     const slot = { start: h.start, end: h.end };
@@ -294,8 +344,8 @@ export class Scheduler {
   }
   expireHold(j) {
     delete j.hold;
-    j.outbox = j.outbox.filter((m) => m.kind !== 'propose');
-    j.state = 'awaiting_reply';
+    j.outbox = j.outbox.filter((m) => !['propose', 'alternatives', 'invite'].includes(m.kind));
+    j.state = j.invited ? 'awaiting_reply' : 'queued';
     this.store.save(j, 'slot_expired');
   }
   async cancel(j, signal) {
@@ -352,6 +402,8 @@ export class Scheduler {
     }
     if (item) return this.send(j, item, signal);
     if (j.state === 'queued') {
+      if (/\{\s*slot\s*\}/.test(this.config.templates.invite))
+        return this.propose(j, { windows: [] }, signal, true);
       j.state = 'inviting';
       this.queue(j, 'invite');
       this.store.save(j, 'invite_queued');

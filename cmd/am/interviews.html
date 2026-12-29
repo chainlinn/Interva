@@ -794,7 +794,7 @@ textarea{resize:vertical;min-height:120px}
       <div class="card-head tight">
         <div>
           <h2 class="card-title">邮件与通知模板</h2>
-          <p class="card-desc">所有模板均为可编辑纯文本。点击下方变量标签可快速插入到当前编辑光标位置。</p>
+          <p class="card-desc">首封邀约保留 {{slot}} 即可主动提议时间。提议和澄清使用默认模板时，Agent 会结合对话调整措辞。</p>
         </div>
         <button id="btn-tpl-reset" class="btn btn-sm btn-ghost" type="button">还原当前模板</button>
       </div>
@@ -1153,11 +1153,11 @@ textarea{resize:vertical;min-height:120px}
   const DEFAULT_CONFIG = () => ({
     enabled: false,
     timezone: 'Asia/Shanghai',
-    weekdays: [1, 2, 3, 4, 5],
-    hours: [['09:00', '12:00'], ['14:00', '18:00']],
+    weekdays: [1, 2, 3, 4, 5, 6, 7],
+    hours: [['09:00', '20:00']],
     duration_minutes: 60,
     buffer_minutes: 15,
-    lead_minutes: 720,
+    lead_minutes: 30,
     horizon_days: 30,
     hold_minutes: 720,
     no_show_minutes: 10,
@@ -1887,7 +1887,7 @@ textarea{resize:vertical;min-height:120px}
     };
     base.duration_minutes = intOr(s.duration_minutes, 60);
     base.buffer_minutes = intOr(s.buffer_minutes, 15);
-    base.lead_minutes = intOr(s.lead_minutes, 720);
+    base.lead_minutes = intOr(s.lead_minutes, 30);
     base.horizon_days = intOr(s.horizon_days, 30);
     base.hold_minutes = intOr(s.hold_minutes, 720);
     base.no_show_minutes = intOr(s.no_show_minutes, 10);

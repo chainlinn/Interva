@@ -69,7 +69,8 @@ def build_message(config, item):
     if item.get("inReplyTo"):
         parent = message_id(item["inReplyTo"])
         msg["In-Reply-To"] = parent
-        msg["References"] = parent
+        refs = [message_id(ref) for ref in item.get("references", []) if ref != parent]
+        msg["References"] = " ".join([*dict.fromkeys(refs[-12:]), parent])
     msg.set_content(body, charset="utf-8", cte="base64")
     return msg.as_bytes()
 

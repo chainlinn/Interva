@@ -20,12 +20,12 @@ const subjects = {
 const meeting = '时间：{{slot}}（{{timezone}}）\n腾讯会议号：{{meeting_code}}\n入会链接：{{join_url}}';
 export const templates = Object.freeze({
   invite:
-    '{{name}}，您好！\n\n诚邀您参加「{{title}}」的 AI 语音面试，预计 {{duration}} 分钟。请直接回复本邮件，告知方便的日期和时间段（{{timezone}}）。面试采用本地语音转写，转写由远程模型处理，文字记录和报告将供招聘团队复核。您可以选择不参加，或直接回复申请人工面试。',
+    '{{name}}，您好！\n\n想邀请您参加「{{title}}」的 AI 语音面试，大约需要 {{duration}} 分钟。\n\n{{slot}}方便吗？如果合适，直接回信告诉我就好，我会把腾讯会议邀请发给您。想换时间的话，说个大概就行。\n\n面试会在本地转写语音，由远程模型处理文字，记录和报告供招聘团队复核。您也可以选择不参加，或回复申请人工面试。',
   propose:
-    '{{name}}，您好！\n\n建议将「{{title}}」面试安排在 {{slot}}（{{timezone}}）。如时间合适，请回复“确认”。如不方便，请提供其他可选时段。',
-  clarify: '{{name}}，您好！\n\n为便于安排「{{title}}」面试，请回复具体日期、起止时间和所在时区。',
+    '{{name}}，您好！\n\n那我们约在{{slot}}，您看方便吗？',
+  clarify: '{{name}}，您好！\n\n您大概哪天方便？告诉我上午、下午或晚上就行，我来找个合适的时间。',
   alternatives:
-    '{{name}}，您好！\n\n原时段暂时无法安排。以下时间可供选择（{{timezone}}）：\n{{options}}\n\n请回复您选择的时间，或提供其他方便的时段。',
+    '{{name}}，您好！\n\n您提到的时间暂时排不开，换到{{options}}方便吗？',
   booked: `{{name}}，您好！\n\n「{{title}}」面试已预约。\n${meeting}\n\n如需改期或取消，请直接回复本邮件。`,
   reminder: `{{name}}，您好！\n\n提醒您按时参加「{{title}}」面试。\n${meeting}\n请提前检查麦克风和网络。`,
   followup:
@@ -62,7 +62,8 @@ export function renderMail(kind, values, overrides = {}) {
   }
   const title = value('title').trim();
   if (/[\r\n\0]/.test(title)) throw new Fault('invalid_mail_header');
-  const subject = subjects[kind] + (title ? `｜${title}` : '');
+  const sameThread = ['propose', 'clarify', 'alternatives', 'booked', 'followup'].includes(kind);
+  const subject = (sameThread ? 'Re: ' + subjects.invite : subjects[kind]) + (title ? `｜${title}` : '');
   const body = template.replace(/\{\{\s*(\w+)\s*\}\}|\{(\w+)\}/g, (_, a, b) => value(a || b));
   return { subject, body };
 }
@@ -141,7 +142,7 @@ function messageKey(id) {
 // accepted/unknown across restarts and only automatically replay explicit retry.
 const sends = new Map();
 const recent = new Set();
-export async function sendMail(config, { to, subject, body, messageId, inReplyTo }, signal) {
+export async function sendMail(config, { to, subject, body, messageId, inReplyTo, references }, signal) {
   if (![to, subject, body].every((v) => typeof v === 'string' && v.trim()) || /[\r\n\0]/.test(to + subject))
     throw new Fault('invalid_mail_input');
   const input = {
@@ -150,6 +151,7 @@ export async function sendMail(config, { to, subject, body, messageId, inReplyTo
     body,
     messageId: messageKey(messageId),
     inReplyTo: inReplyTo ? messageKey(inReplyTo) : '',
+    ...(references?.length ? { references: references.map(messageKey) } : {}),
   };
   const key = JSON.stringify([config?.from, input.messageId]);
   const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');

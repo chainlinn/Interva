@@ -144,7 +144,7 @@ export class InterviewStore {
     }
     return result;
   }
-  reserve(j, slot, config) {
+  reserve(j, slot, config, queueProposal) {
     // All writes are serialized. Recheck against the current rows after remote
     // availability queries, which may have overlapped another reply.
     this.queue.transaction(() => {
@@ -159,6 +159,7 @@ export class InterviewStore {
         throw new Fault('proposal_expired');
       }
       j.state = 'proposed';
+      queueProposal();
       this.save(j, 'slot_held');
     });
   }
@@ -170,11 +171,12 @@ export class InterviewStore {
       for (const msg of messages) {
         // Some relays prepend a hex tag to our outbound Message-ID. Resolve only
         // references, keeping the sender's own ID intact for replies and deduplication.
-        const refs = [msg.inReplyTo, ...(msg.references ?? []).slice().reverse()]
-          .filter(Boolean)
-          .map((id) => id.replace(/^<[0-9a-fA-F]{16}\+(?=iv\.)/, '<'));
+        const refs = [msg.inReplyTo, ...(msg.references ?? []).slice().reverse()].filter(Boolean);
+        const canonical = (id) => id.replace(/^<[0-9a-fA-F]{16}\+(?=iv\.)/, '<');
         const lookup = this.db.prepare('SELECT job,data FROM interview_mail WHERE id=?');
-        const links = [...new Set(refs)].map((id) => ({ id, row: lookup.get(id) })).filter((x) => x.row);
+        const links = [...new Set(refs.map(canonical))]
+          .map((id) => ({ id, row: lookup.get(id) }))
+          .filter((x) => x.row);
         if (!links.length || new Set(links.map((x) => x.row.job)).size !== 1) continue;
         const { id: ref, row } = links[0];
         const j = this.get(row.job);
@@ -185,7 +187,14 @@ export class InterviewStore {
           .run(
             msg.id,
             j.id,
-            JSON.stringify({ id: msg.id, ref, kind: row.data, text: msg.text, receivedAt: msg.receivedAt }),
+            JSON.stringify({
+              id: msg.id,
+              ref,
+              wireRef: refs.find((id) => canonical(id) === ref),
+              kind: row.data,
+              text: msg.text,
+              receivedAt: msg.receivedAt,
+            }),
           );
       }
       this.db
@@ -204,6 +213,11 @@ export class InterviewStore {
   consume(msg) {
     this.db.prepare('UPDATE interview_replies SET data=NULL WHERE id=?').run(msg.id);
   }
+  remember(j, role, text, at) {
+    // Keep only this interview's negotiation. Never pass access codes or booking links back to the model.
+    const excerpt = text.slice(0, 1600).replace(/https?:\/\/\S+|[^\s<>]+@[^\s<>]+|\d{7,}/giu, '[已省略]');
+    j.history = [...(j.history ?? []), { role, text: excerpt, at }].slice(-16);
+  }
   accepted(j, item) {
     this.queue.transaction(() => {
       if (!item.internal) {
@@ -211,14 +225,18 @@ export class InterviewStore {
           .prepare('INSERT INTO interview_mail(id,job,data) VALUES(?,?,?)')
           .run(item.id, j.id, item.kind);
         j.lastMessage = item.id;
+        j.references = [...(item.references ?? []), item.id].slice(-12);
+        if (['invite', 'clarify', 'alternatives', 'propose', 'followup'].includes(item.kind)) {
+          this.remember(j, 'organizer', item.body, this.now());
+        }
       }
       j.sent.push(item.key);
       j.outbox.shift();
       if (item.kind === 'invite') {
-        j.state = 'awaiting_reply';
+        j.state = j.hold ? 'proposed' : 'awaiting_reply';
         j.invited = this.now();
       }
-      if (item.kind === 'propose' && j.hold) j.hold.message = item.id;
+      if (['invite', 'propose', 'alternatives'].includes(item.kind) && j.hold) j.hold.message = item.id;
       this.save(j, 'mail_' + item.kind + '_accepted');
     });
   }

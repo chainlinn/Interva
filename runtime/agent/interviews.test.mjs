@@ -234,6 +234,108 @@ test('default is offline, no implicit send after enabling, retries deduplicate a
 
 const relayId = (id) => id.replace(/^</, '<0123456789abCDef+');
 
+test('first invitation holds one real slot and conversational assent books it once', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const { id } = await x.request(bundle());
+  x.busy = [{ start: origin + 60 * minute, end: origin + 120 * minute }];
+  await x.tick(2);
+  const first = await x.status(id);
+  assert.equal(first.state, 'proposed');
+  assert.ok(first.start >= x.busy[0].end + 15 * minute);
+  assert.match(x.mail[0].body, /北京时间.*周一.*\d\d:\d\d–\d\d:\d\d/);
+  assert.doesNotMatch(x.mail[0].body, /Asia\/Shanghai|具体日期|回复“确认”/);
+  assert.equal(x.created.length, 0);
+  x.restart();
+  x.svc.scheduler.ask = async (_, data) => {
+    assert.equal(data.history.length, 1);
+    assert.equal(data.history[0].role, 'organizer');
+    assert.equal(data.proposal.start, first.start);
+    return { intent: 'confirm', windows: [] };
+  };
+  const message = x.reply('one', '可以的啊', relayId(x.mail[0].messageId));
+  x.inbox.push(message);
+  await x.tick(4);
+  assert.equal((await x.status(id)).state, 'scheduled');
+  assert.equal(x.created.length, 1);
+  assert.equal(x.created[0].start, first.start);
+  assert.equal(x.mail[1].subject, 'Re: ' + x.mail[0].subject);
+  assert.deepEqual(x.mail[1].references, [message.inReplyTo, message.id]);
+  assert.match(x.mail[1].body, /腾讯会议号/);
+});
+
+test('broad preferences, a later time after restart and a conditional reply stay in one negotiation', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const { id } = await x.request(bundle());
+  await x.tick(2);
+  const tomorrow = origin + 1440 * minute;
+  function respond(_, data) {
+    if (data.text === '可以，不过要先问领导')
+      return { intent: 'clarify', windows: [], reply: '好，等您和领导确认后再告诉我就行。' };
+    if (data.text === '合适的啊') return { intent: 'confirm', windows: [] };
+    const later = data.text === '能晚一点吗';
+    if (later) {
+      assert.equal(data.proposal.start, tomorrow + 480 * minute);
+      assert.equal(data.history[1].text, '我明天下午都有空');
+      assert.match(data.history[2].text, /16:00/);
+    }
+    return {
+      intent: 'availability',
+      windows: [{ start: tomorrow + (later ? 510 : 300) * minute, end: tomorrow + 600 * minute }],
+      preferred: tomorrow + (later ? 540 : 480) * minute,
+      reply: later ? '可以，往后挪到{slot}怎么样？' : '那就约在{slot}，您看方便吗？',
+    };
+  }
+  x.svc.scheduler.ask = respond;
+  x.reply('one', '我明天下午都有空');
+  await x.tick(2);
+  assert.match(x.mail[1].body, /16:00–17:00/);
+  x.restart();
+  x.svc.scheduler.ask = respond;
+  x.reply('one', '能晚一点吗');
+  await x.tick(2);
+  assert.match(x.mail[2].body, /往后挪到.*17:00–18:00/);
+  x.reply('one', '合适的啊', x.mail[1].messageId);
+  await x.tick(2);
+  assert.equal(x.created.length, 0);
+  x.reply('one', '可以，不过要先问领导');
+  await x.tick(2);
+  assert.match(x.mail.at(-1).body, /领导.*[\s\S]*17:00/);
+  assert.equal(x.created.length, 0);
+  x.reply('one', '合适的啊');
+  await x.tick(3);
+  assert.equal(x.created.length, 1);
+  assert.equal(x.created[0].start, tomorrow + 540 * minute);
+});
+
+test('weekend evenings end by 20:00, blocked preferences get one confirmable alternative', async (t) => {
+  const x = fixture(t);
+  await x.setup();
+  const { id } = await x.request(bundle());
+  await x.tick(2);
+  const start = origin + (5 * 24 + 11) * 60 * minute;
+  x.svc.scheduler.ask = async (_, data) => data.text === 'OK'
+    ? { intent: 'confirm', windows: [] }
+    : { intent: 'availability', windows: [{ start, end: start + 120 * minute }], preferred: start,
+        reply: 'https://example.invalid/ {slot}' };
+  x.reply('one', '周六晚上七点有空');
+  await x.tick(2);
+  assert.match(x.mail[1].body, /周六.*19:00–20:00/);
+  assert.doesNotMatch(x.mail[1].body, /https/);
+  x.busy = [{ start, end: start + 60 * minute }];
+  x.reply('one', 'OK');
+  await x.tick(3);
+  assert.equal(x.created.length, 0);
+  const other = await x.status(id);
+  assert.equal(other.state, 'proposed');
+  assert.notEqual(other.start, start);
+  assert.equal(x.mail.at(-1).body.match(/–/gu).length, 1);
+  x.reply('one', 'OK');
+  await x.tick(3);
+  assert.equal(x.created[0].start, other.start);
+});
+
 test('relay-prefixed invite and proposal references survive restart and confirm once', async (t) => {
   const x = fixture(t);
   await x.setup();
@@ -272,12 +374,16 @@ test('relay aliases require a known full ID, one job and the matching sender', a
   x.reply('one', '有空', first).references = [relayId(second)];
   await x.tick(2);
   assert.equal(x.agents.length, 0);
-  assert.equal((await x.status(a.id)).state, 'awaiting_reply');
-  assert.equal((await x.status(b.id)).state, 'awaiting_reply');
+  assert.equal(x.mail.length, 2);
+  assert.equal((await x.status(a.id)).state, 'proposed');
+  assert.equal((await x.status(b.id)).state, 'proposed');
   x.reply('one', '有空', '').references = [alias];
   await x.tick(2);
   assert.equal((await x.status(a.id)).state, 'proposed');
-  assert.equal((await x.status(b.id)).state, 'awaiting_reply');
+  assert.equal((await x.status(b.id)).state, 'proposed');
+  assert.equal(x.agents.length, 1);
+  assert.equal(x.mail.length, 3);
+  assert.equal(x.mail.at(-1).to, 'one@example.org');
 });
 
 test('two candidates, concurrent availability, spoof, duplicate and late replies', async (t) => {
@@ -297,7 +403,8 @@ test('two candidates, concurrent availability, spoof, duplicate and late replies
     b1 = await x.status(b.id);
   assert.equal(a1.state, 'proposed');
   assert.equal(b1.state, 'proposed');
-  assert.ok(b1.start >= a1.end + 15 * minute);
+  const [earlier, later] = [a1, b1].sort((left, right) => left.start - right.start);
+  assert.ok(later.start >= earlier.end + 15 * minute);
   x.reply('one', '确认', original);
   await x.tick();
   assert.equal(x.created.length, 0);
@@ -496,10 +603,12 @@ test('a reply to an earlier invite after a reminder is valid; mixed references a
   const invalid = x.reply('one', '有空', original);
   invalid.references = [foreign];
   await x.tick();
-  assert.equal((await x.status(a.id)).state, 'awaiting_reply');
+  assert.equal((await x.status(a.id)).state, 'proposed');
+  assert.equal(x.agents.length, 0);
   x.now += 49 * 60 * minute;
   await x.tick(2);
-  assert.ok(x.mail.at(-1).subject.includes('待确认'));
+  assert.ok(x.mail.at(-1).body.includes('待确认'));
+  assert.equal(x.mail.at(-1).subject, 'Re: ' + x.mail[1].subject);
   const msg = x.reply('one', '有空', '<prior-inbound@example.org>');
   msg.references = [original];
   await x.tick(2);

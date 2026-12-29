@@ -150,6 +150,14 @@ class SendTests(unittest.TestCase):
         self.assertEqual(msg["In-Reply-To"], ACTION["inReplyTo"])
         self.assertEqual(msg.get_content().strip(), ACTION["body"])
 
+    def test_reply_keeps_original_thread_and_deduplicates_parent(self):
+        root = "<0123456789abcdef+iv.root@example.test>"
+        parent = ACTION["inReplyTo"]
+        payload = mail.build_message(ACCOUNT, {**ACTION, "references": [root, root, parent]})
+        msg = BytesParser(policy=policy.default).parsebytes(payload)
+        self.assertEqual(msg["References"].split(), [root, parent])
+        self.assertEqual(msg["In-Reply-To"], parent)
+
     def test_starttls_before_login_never_fall_back(self):
         account = dict(ACCOUNT, port=587)
         self.assertEqual(mail.send(account, ACTION), "accepted")
