@@ -1,6 +1,7 @@
 import { readFileSync, mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { normalizeContext } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import { chatModel } from './agent.mjs';
 import { Fault } from './queue.mjs';
@@ -189,7 +190,10 @@ export function roleAgent(gateway, role, override) {
       instruction;
     const stream = streamSimple(
       chatModel(cfg, { max_tokens: budget }),
-      { systemPrompt, messages: [{ role: 'user', content: JSON.stringify(data), timestamp: Date.now() }] },
+      normalizeContext({
+        systemPrompt,
+        messages: [{ role: 'user', content: JSON.stringify(data), timestamp: Date.now() }],
+      }),
       {
         apiKey: cfg.api_key || 'interva-local',
         maxTokens: budget,

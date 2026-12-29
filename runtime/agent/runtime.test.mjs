@@ -9,7 +9,8 @@ import { Runtime } from './server.mjs';
 import { taskFiles } from './tools.mjs';
 import { runJoin } from './join.mjs';
 import { Fault, Waiting } from './queue.mjs';
-import { Conversation, Phrases, route } from './dialog.mjs';
+import { Conversation, Phrases, reply, route } from './dialog.mjs';
+import { roleAgent } from './interview-config.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 function fixture(t) {
@@ -355,6 +356,54 @@ test('workspace and gateway isolation', async (t) => {
   assert.throws(() => files.read('test.json'));
   const safe = JSON.stringify([runtime.gateway.status(), runtime.queue.list(), runtime.queue.logs()]);
   assert.doesNotMatch(safe, /test-secret|private prompt|127\.0\.0\.1/);
+});
+
+test('direct provider requests include the right system instructions without mixing roles', async (t) => {
+  const requests = [];
+  const http = createServer(async (req, res) => {
+    requests.push(JSON.parse(await new Response(req).text()));
+    const delta = { role: 'assistant', content: '{"ok":true}' };
+    const chunk = {
+      id: 'test',
+      object: 'chat.completion.chunk',
+      model: 'demo',
+      created: 123,
+      choices: [{ index: 0, delta, finish_reason: 'stop' }],
+    };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+  });
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  t.after(() => http.close());
+  const gateway = { config: { base_url: `http://127.0.0.1:${http.address().port}/v1`, model: 'demo' } };
+  const signal = AbortSignal.timeout(5000);
+  const senders = ['scheduler', 'interviewer'];
+  for (const role of senders) {
+    const ask = roleAgent(gateway, role, role);
+    assert.deepEqual(await ask(`${role}-instruction`, { example: role }, signal), { ok: true });
+  }
+  await reply(
+    gateway,
+    { prompt: 'dialog-instruction', max_tokens: 100, timeout: 5 },
+    [{ role: 'user', content: 'sample', timestamp: Date.now() }],
+    signal,
+    () => {},
+  );
+  assert.equal(requests.length, 3);
+  for (const [i, name] of [...senders, 'dialog'].entries()) {
+    const { messages, tools } = requests[i];
+    assert.deepEqual(
+      messages.map((m) => m.role),
+      ['system', 'user'],
+    );
+    assert.ok(messages[0].content.includes(`${name}-instruction`));
+    assert.ok(!tools?.length);
+    if (i < 2) {
+      assert.equal(requests[i].model, name);
+      assert.deepEqual(JSON.parse(messages[1].content), { example: name });
+    }
+  }
 });
 
 // Exercise Pi's actual tool-call protocol against a loopback transport fixture.
